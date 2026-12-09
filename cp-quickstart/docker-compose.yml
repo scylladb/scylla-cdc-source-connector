@@ -137,7 +137,7 @@ services:
       KAFKA_REST_SCHEMA_REGISTRY_URL: 'http://schema-registry:8081'
 
   flink-sql-client:
-    image: cnfldemos/flink-sql-client-kafka:1.19.1-scala_2.12-java17
+    image: cnfldemos/flink-sql-client-kafka:2.3.0-scala_2.12-java17
     depends_on:
       - flink-jobmanager
     hostname: flink-sql-client
