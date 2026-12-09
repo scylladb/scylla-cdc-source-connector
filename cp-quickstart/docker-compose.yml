@@ -147,19 +147,35 @@ services:
 
   flink-jobmanager:
     image: cnfldemos/flink-kafka:2.3.0-scala_2.12-java17
+    user: "0:0"
+    entrypoint:
+    - /bin/bash
+    - -ec
+    - |
+      chown flink:flink /opt/flink/conf/config.yaml
+      exec setpriv --reuid=flink --regid=flink --init-groups /docker-entrypoint.sh "$$@"
+    - --
     hostname: flink-jobmanager
     container_name: flink-jobmanager
     ports:
-    - 9081:9081
+    - 9081:8082
     command: jobmanager
     environment:
     - |
       FLINK_PROPERTIES=
       jobmanager.rpc.address: flink-jobmanager
-      rest.bind-port: 9081
+      rest.bind-port: 8082
 
   flink-taskmanager:
     image: cnfldemos/flink-kafka:2.3.0-scala_2.12-java17
+    user: "0:0"
+    entrypoint:
+    - /bin/bash
+    - -ec
+    - |
+      chown flink:flink /opt/flink/conf/config.yaml
+      exec setpriv --reuid=flink --regid=flink --init-groups /docker-entrypoint.sh "$$@"
+    - --
     hostname: flink-taskmanager
     container_name: flink-taskmanager
     depends_on:
