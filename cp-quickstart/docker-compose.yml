@@ -146,7 +146,7 @@ services:
       FLINK_JOBMANAGER_HOST: flink-jobmanager
 
   flink-jobmanager:
-    image: cnfldemos/flink-kafka:1.19.1-scala_2.12-java17
+    image: cnfldemos/flink-kafka:2.3.0-scala_2.12-java17
     hostname: flink-jobmanager
     container_name: flink-jobmanager
     ports:
@@ -159,7 +159,7 @@ services:
       rest.bind-port: 9081
 
   flink-taskmanager:
-    image: cnfldemos/flink-kafka:1.19.1-scala_2.12-java17
+    image: cnfldemos/flink-kafka:2.3.0-scala_2.12-java17
     hostname: flink-taskmanager
     container_name: flink-taskmanager
     depends_on:
