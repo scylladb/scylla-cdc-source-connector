@@ -232,7 +232,7 @@
         <log4j.version>2.26.1</log4j.version>
         <jackson.version>2.23.0</jackson.version>
         <guava.version>33.8.0-jre</guava.version>
-        <jetty.version>12.1.15</jetty.version>
+        <jetty.version>12.1.16</jetty.version>
         <commons.version>3.22.0</commons.version>
     </properties>
 
