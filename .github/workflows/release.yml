@@ -74,7 +74,7 @@ jobs:
 
       - name: Upload sanitized validation-stdout
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validation-maven-stdout
           path: ${{ runner.temp }}/release-logs/stdout.log
@@ -83,7 +83,7 @@ jobs:
 
       - name: Upload sanitized validation-stderr
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validation-maven-stderr
           path: ${{ runner.temp }}/release-logs/stderr.log
@@ -240,7 +240,7 @@ jobs:
 
       - name: Upload sanitized stdout
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: maven-stdout
           path: ${{ runner.temp }}/release-logs/stdout.log
@@ -249,7 +249,7 @@ jobs:
 
       - name: Upload sanitized stderr
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: maven-stderr
           path: ${{ runner.temp }}/release-logs/stderr.log
