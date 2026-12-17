@@ -1,12 +1,16 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.datastax.driver.core.Cluster;
-import com.datastax.driver.core.KeyspaceMetadata;
-import com.datastax.driver.core.TableMetadata;
-import com.datastax.driver.core.TableOptionsMetadata;
+import com.datastax.oss.driver.api.core.CqlIdentifier;
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.metadata.schema.KeyspaceMetadata;
+import com.datastax.oss.driver.api.core.metadata.schema.TableMetadata;
 import com.scylladb.cdc.debezium.connector.ScyllaConnectorConfig.CdcIncludeMode;
 import com.scylladb.cdc.model.TableName;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -76,31 +80,33 @@ public class CdcTableOptionsValidator {
   /**
    * Validates that all tables have the required CDC options enabled.
    *
-   * @param cluster the Scylla cluster connection
+   * @param session the session connected to the Scylla cluster
    * @param tableNames the set of table names to validate
    * @return ValidationResult containing any errors or missing tables
    */
-  public ValidationResult validate(Cluster cluster, Set<TableName> tableNames) {
+  public ValidationResult validate(CqlSession session, Set<TableName> tableNames) {
     ValidationResult result = new ValidationResult();
 
     for (TableName tableName : tableNames) {
-      validateTable(cluster, tableName, result);
+      validateTable(session, tableName, result);
     }
 
     return result;
   }
 
-  private void validateTable(Cluster cluster, TableName tableName, ValidationResult result) {
+  private void validateTable(CqlSession session, TableName tableName, ValidationResult result) {
     String keyspaceName = tableName.keyspace;
     String table = tableName.name;
 
-    KeyspaceMetadata keyspaceMetadata = cluster.getMetadata().getKeyspace(keyspaceName);
+    KeyspaceMetadata keyspaceMetadata =
+        session.getMetadata().getKeyspace(CqlIdentifier.fromInternal(keyspaceName)).orElse(null);
     if (keyspaceMetadata == null) {
       result.addMissingTable(tableName.keyspace + "." + tableName.name);
       return;
     }
 
-    TableMetadata tableMetadata = keyspaceMetadata.getTable(table);
+    TableMetadata tableMetadata =
+        keyspaceMetadata.getTable(CqlIdentifier.fromInternal(table)).orElse(null);
     if (tableMetadata == null) {
       result.addMissingTable(tableName.keyspace + "." + tableName.name);
       return;
@@ -149,31 +155,59 @@ public class CdcTableOptionsValidator {
   }
 
   /**
-   * Extracts CDC options from table metadata using the Scylla driver's getScyllaCDCOptions method.
+   * Extracts CDC options from the table's {@code cdc} extension.
    *
-   * <p>CDC options are returned as a map containing keys like 'enabled', 'preimage', 'postimage',
-   * etc.
+   * <p>As in the 3.x driver's {@code isScyllaCDC()}, the presence of the extension is the check: a
+   * table with CDC disabled still has one, and its options simply lack the image options. The
+   * options are a map containing keys like 'enabled', 'preimage', 'postimage', etc.
    *
    * @param tableMetadata the table metadata
    * @return Optional containing the CDC options map, or empty if CDC is not configured
    */
   private Optional<Map<String, String>> getCdcOptions(TableMetadata tableMetadata) {
-    TableOptionsMetadata options = tableMetadata.getOptions();
-    if (options == null) {
+    @SuppressWarnings("unchecked")
+    Map<String, ByteBuffer> extensions =
+        (Map<String, ByteBuffer>)
+            tableMetadata.getOptions().get(CqlIdentifier.fromInternal("extensions"));
+    if (extensions == null) {
+      return Optional.empty();
+    }
+    ByteBuffer cdcExtension = extensions.get("cdc");
+    if (cdcExtension == null) {
       return Optional.empty();
     }
 
-    // Check if CDC is enabled using Scylla-specific method
-    if (!options.isScyllaCDC()) {
+    Map<String, String> cdcOptions = parseMapExtension(cdcExtension);
+    if (cdcOptions.isEmpty()) {
       return Optional.empty();
     }
-
-    // Get the Scylla CDC options map
-    Map<String, String> cdcOptions = options.getScyllaCDCOptions();
-    if (cdcOptions == null || cdcOptions.isEmpty()) {
-      return Optional.empty();
-    }
-
     return Optional.of(cdcOptions);
+  }
+
+  /**
+   * Decodes a ScyllaDB map extension: a little-endian 32-bit entry count, then each key and value
+   * as a little-endian 32-bit length and UTF-8 bytes.
+   */
+  static Map<String, String> parseMapExtension(ByteBuffer raw) {
+    ByteBuffer data = raw.slice().order(ByteOrder.LITTLE_ENDIAN);
+    int count = data.getInt();
+    if (count < 0) {
+      throw new IllegalArgumentException("Negative entry count in a map extension: " + count);
+    }
+    Map<String, String> result = new HashMap<>();
+    for (int i = 0; i < count; i++) {
+      result.put(readString(data), readString(data));
+    }
+    return result;
+  }
+
+  private static String readString(ByteBuffer data) {
+    int length = data.getInt();
+    if (length < 0 || length > data.remaining()) {
+      throw new IllegalArgumentException("Invalid string length in a map extension: " + length);
+    }
+    byte[] bytes = new byte[length];
+    data.get(bytes);
+    return new String(bytes, StandardCharsets.UTF_8);
   }
 }
