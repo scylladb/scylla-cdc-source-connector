@@ -1,11 +1,14 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.datastax.driver.core.exceptions.BusyPoolException;
-import com.datastax.driver.core.exceptions.NoHostAvailableException;
-import com.datastax.driver.core.exceptions.OperationTimedOutException;
-import com.datastax.driver.core.exceptions.TransportException;
-import com.scylladb.cdc.cql.driver3.Driver3Session;
-import com.scylladb.cdc.cql.driver3.Driver3WorkerCQL;
+import com.datastax.oss.driver.api.core.AllNodesFailedException;
+import com.datastax.oss.driver.api.core.DriverTimeoutException;
+import com.datastax.oss.driver.api.core.NodeUnavailableException;
+import com.datastax.oss.driver.api.core.connection.BusyConnectionException;
+import com.datastax.oss.driver.api.core.connection.ClosedConnectionException;
+import com.datastax.oss.driver.api.core.connection.ConnectionInitException;
+import com.datastax.oss.driver.api.core.connection.HeartbeatException;
+import com.scylladb.cdc.cql.driver4.Driver4Session;
+import com.scylladb.cdc.cql.driver4.Driver4WorkerCQL;
 import com.scylladb.cdc.model.GenerationId;
 import com.scylladb.cdc.model.RetryBackoff;
 import com.scylladb.cdc.model.StreamId;
@@ -65,7 +68,7 @@ public class ScyllaStreamingChangeEventSource
       throws InterruptedException {
     ScyllaVersion scyllaVersion = configuration.getDetectedScyllaVersion();
 
-    Driver3Session session = null;
+    Driver4Session session = null;
     boolean sharedSession = false;
     try {
       if (configuration.isSharedSessionEnabled()) {
@@ -78,7 +81,7 @@ public class ScyllaStreamingChangeEventSource
         session = new ScyllaSessionBuilder(configuration).build();
       }
 
-      Driver3WorkerCQL cql = new Driver3WorkerCQL(session);
+      Driver4WorkerCQL cql = new Driver4WorkerCQL(session);
       RetryBackoff workerRetryBackoff = configuration.createCDCWorkerRetryBackoff();
       // Create the appropriate consumer based on output format configuration
       WindowAwareChangeConsumer changeConsumer = createChangeConsumer(offsetContext, scyllaVersion);
@@ -226,26 +229,24 @@ public class ScyllaStreamingChangeEventSource
 
   /**
    * Determines whether an exception represents a transient condition that is likely to resolve on
-   * retry. This includes pool exhaustion ({@code BusyPoolException}) when multiple tasks compete
-   * for a shared session's connection pool, as well as temporary node unavailability.
+   * retry. This includes pool exhaustion ({@link NodeUnavailableException}, {@link
+   * BusyConnectionException}) when multiple tasks compete for a shared session's connections, as
+   * well as temporary node unavailability.
    *
-   * <p>{@code NoHostAvailableException} is considered transient only if it wraps a known transient
-   * per-host error such as {@code BusyPoolException}, {@code TransportException}, or {@code
-   * OperationTimedOutException}. Both the unshaded DataStax driver exceptions and the shaded
-   * driver3 exceptions used by {@link Driver3WorkerCQL} are recognized.
+   * <p>{@link AllNodesFailedException} is considered transient only if it wraps a known transient
+   * per-node error: a busy node or connection, a closed or failed connection ({@link
+   * ClosedConnectionException}, {@link ConnectionInitException}, {@link HeartbeatException}), or a
+   * {@link DriverTimeoutException}. An {@code AllNodesFailedException} without per-node errors (the
+   * driver's {@code NoNodeAvailableException}) is not transient, as a 3.x {@code
+   * NoHostAvailableException} without errors was not.
+   *
+   * <p>These are the Java driver 4.x counterparts of the 3.x {@code BusyPoolException}, {@code
+   * TransportException} and {@code OperationTimedOutException} the connector retried on.
    */
   static boolean isTransient(Throwable t) {
     // Walk the full cause chain looking for known transient indicators
     for (Throwable current = t; current != null; current = current.getCause()) {
-      if (isBusyPoolException(current)) {
-        return true;
-      }
-
-      if (isOperationTimedOutException(current)) {
-        return true;
-      }
-
-      if (isTransportException(current)) {
+      if (isTransientHostError(current)) {
         return true;
       }
 
@@ -257,19 +258,14 @@ public class ScyllaStreamingChangeEventSource
   }
 
   /**
-   * Checks if a per-host error map contains a transient exception ({@link BusyPoolException},
-   * {@link TransportException}, or {@link OperationTimedOutException}).
-   *
-   * <p>The driver stores per-host errors in a {@code Map<EndPoint, Throwable>} accessible via
-   * {@link NoHostAvailableException#getErrors()}. This method inspects only the map values; nested
-   * causes are checked by {@link #isTransientHostError(Throwable)}.
-   *
-   * @param errors the per-host errors from {@link NoHostAvailableException#getErrors()}
-   * @return true if a transient exception is found in the per-host errors
+   * Checks if the per-node errors of an {@link AllNodesFailedException} contain a transient
+   * exception. The driver stores the errors of every attempt on every node in {@link
+   * AllNodesFailedException#getAllErrors()}. This method inspects only the errors themselves;
+   * nested causes are checked by {@link #isTransient(Throwable)}.
    */
-  private static boolean containsTransientException(Map<?, Throwable> errors) {
-    if (errors != null) {
-      for (Throwable hostError : errors.values()) {
+  private static boolean containsTransientException(AllNodesFailedException e) {
+    for (List<Throwable> nodeErrors : e.getAllErrors().values()) {
+      for (Throwable hostError : nodeErrors) {
         if (isTransientHostError(hostError)) {
           return true;
         }
@@ -278,45 +274,29 @@ public class ScyllaStreamingChangeEventSource
     return false;
   }
 
-  private static boolean isTransientHostError(Throwable hostError) {
-    return isBusyPoolException(hostError)
-        || isTransportException(hostError)
-        || isOperationTimedOutException(hostError);
+  private static boolean isTransientHostError(Throwable current) {
+    return isBusyException(current)
+        || isTimeoutException(current)
+        || isConnectionException(current);
   }
 
-  private static boolean isBusyPoolException(Throwable current) {
-    return current instanceof BusyPoolException
-        || current
-            instanceof shaded.com.scylladb.cdc.driver3.driver.core.exceptions.BusyPoolException;
+  private static boolean isBusyException(Throwable current) {
+    return current instanceof NodeUnavailableException
+        || current instanceof BusyConnectionException;
   }
 
-  private static boolean isOperationTimedOutException(Throwable current) {
-    return current instanceof OperationTimedOutException
-        || current
-            instanceof
-            shaded.com.scylladb.cdc.driver3.driver.core.exceptions.OperationTimedOutException;
+  private static boolean isTimeoutException(Throwable current) {
+    return current instanceof DriverTimeoutException;
   }
 
-  private static boolean isTransportException(Throwable current) {
-    return current instanceof TransportException
-        || current
-            instanceof shaded.com.scylladb.cdc.driver3.driver.core.exceptions.TransportException;
+  private static boolean isConnectionException(Throwable current) {
+    return current instanceof ClosedConnectionException
+        || current instanceof ConnectionInitException
+        || current instanceof HeartbeatException;
   }
 
   private static boolean isTransientException(Throwable current) {
-    if (current instanceof NoHostAvailableException) {
-      return containsTransientException(((NoHostAvailableException) current).getErrors());
-    }
-
-    if (current
-        instanceof
-        shaded.com.scylladb.cdc.driver3.driver.core.exceptions.NoHostAvailableException) {
-      return containsTransientException(
-          ((shaded.com.scylladb.cdc.driver3.driver.core.exceptions.NoHostAvailableException)
-                  current)
-              .getErrors());
-    }
-
-    return false;
+    return current instanceof AllNodesFailedException
+        && containsTransientException((AllNodesFailedException) current);
   }
 }

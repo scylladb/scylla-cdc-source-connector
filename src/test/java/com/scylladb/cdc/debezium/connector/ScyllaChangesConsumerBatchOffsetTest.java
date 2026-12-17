@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 
-import com.datastax.driver.core.utils.UUIDs;
+import com.datastax.oss.driver.api.core.uuid.Uuids;
 import com.scylladb.cdc.debezium.connector.ScyllaConnectorConfig.CdcIncludeMode;
 import com.scylladb.cdc.model.GenerationId;
 import com.scylladb.cdc.model.StreamId;
@@ -146,7 +146,7 @@ class ScyllaChangesConsumerBatchOffsetTest {
   }
 
   private static ChangeId changeId(long ms) {
-    return new ChangeId(STREAM, new ChangeTime(UUIDs.startOf(ms)));
+    return new ChangeId(STREAM, new ChangeTime(Uuids.startOf(ms)));
   }
 
   private static RawChange row(

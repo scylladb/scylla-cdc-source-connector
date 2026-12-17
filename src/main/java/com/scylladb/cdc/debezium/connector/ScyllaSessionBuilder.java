@@ -2,7 +2,7 @@ package com.scylladb.cdc.debezium.connector;
 
 import com.scylladb.cdc.cql.CQLConfiguration;
 import com.scylladb.cdc.cql.SslConfig;
-import com.scylladb.cdc.cql.driver3.Driver3Session;
+import com.scylladb.cdc.cql.driver4.Driver4Session;
 
 public class ScyllaSessionBuilder {
   private final ScyllaConnectorConfig configuration;
@@ -11,7 +11,12 @@ public class ScyllaSessionBuilder {
     this.configuration = configuration;
   }
 
-  public Driver3Session build() {
+  public Driver4Session build() {
+    return new Driver4Session(cqlConfiguration());
+  }
+
+  /** The library configuration the connector's sessions are built from. */
+  CQLConfiguration cqlConfiguration() {
     CQLConfiguration.Builder builder = CQLConfiguration.builder();
     builder.withDefaultPort(configuration.getDefaultPort());
     builder.addContactPoints(configuration.getContactPoints());
@@ -23,6 +28,7 @@ public class ScyllaSessionBuilder {
       builder.withLocalDCName(configuration.getLocalDCName());
     }
     builder.withAddressTranslator(configuration.getAddressTranslator());
+    builder.withClientRoutes(configuration.getClientRoutes());
     if (configuration.getSslEnabled()) {
       SslConfig.Builder sslBuilder = SslConfig.builder();
       sslBuilder.withSslProviderString(configuration.getSslProvider().toString());
@@ -45,6 +51,6 @@ public class ScyllaSessionBuilder {
     builder.withPoolingMaxQueueSize(configuration.getPoolingMaxQueueSize());
     builder.withPoolTimeoutMillis(configuration.getPoolingPoolTimeoutMs());
 
-    return new Driver3Session(builder.build());
+    return builder.build();
   }
 }

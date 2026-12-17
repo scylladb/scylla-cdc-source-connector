@@ -1,5 +1,6 @@
 package com.scylladb.cdc.debezium.connector;
 
+import com.datastax.oss.driver.api.core.config.ClientRouteProxy;
 import com.scylladb.cdc.cql.CQLConfiguration;
 import com.scylladb.cdc.model.ExponentialRetryBackoffWithJitter;
 import com.scylladb.cdc.model.TableName;
@@ -373,6 +374,86 @@ public class ScyllaConnectorConfig extends CommonConnectorConfig {
                   + "or other writers relying on QUORUM reads, set scylla.consistency.level=QUORUM; "
                   + "setting this datacenter alone does not preserve their overlap guarantee.");
 
+  public static final Field CLIENT_ROUTES =
+      Field.create("scylla.client.routes")
+          .withDisplayName("Client Routes")
+          .withType(ConfigDef.Type.STRING)
+          .withValidation(ScyllaConnectorConfig::validateClientRoutes)
+          .withWidth(ConfigDef.Width.LONG)
+          .withImportance(ConfigDef.Importance.LOW)
+          .withDescription(
+              "Client routes for reaching a cluster through cloud private endpoints (for example "
+                  + "AWS PrivateLink). A comma-separated list of connectionId or "
+                  + "connectionId=host entries. The driver reads the routes of these connection "
+                  + "IDs from system.client_routes and connects to the nodes through the "
+                  + "addresses they map to; host, a hostname or IP address without a port, "
+                  + "replaces the address stored in the table for that connection ID. "
+                  + "scylla.cluster.ip.addresses is still required: the driver connects to it "
+                  + "first to read the routes. Mutually exclusive with scylla.address.translator. "
+                  + "Not set by default.");
+
+  /**
+   * Parses {@code scylla.client.routes}: comma-separated {@code connectionId} or {@code
+   * connectionId=host} entries. Blank entries are skipped.
+   *
+   * @throws IllegalArgumentException if an entry is malformed or rejected by the driver
+   */
+  static List<CQLConfiguration.ClientRoute> parseClientRoutes(String value) {
+    List<CQLConfiguration.ClientRoute> routes = new ArrayList<>();
+    if (value == null) {
+      return routes;
+    }
+    for (String entry : value.split(",")) {
+      entry = entry.trim();
+      if (entry.isEmpty()) {
+        continue;
+      }
+      int eq = entry.indexOf('=');
+      String connectionId = (eq < 0 ? entry : entry.substring(0, eq)).trim();
+      String host = eq < 0 ? null : entry.substring(eq + 1).trim();
+      if (host != null && host.isEmpty()) {
+        host = null;
+      }
+      // The driver's own checks (no port in the override, valid characters) give the message.
+      new ClientRouteProxy(connectionId, host);
+      routes.add(new CQLConfiguration.ClientRoute(connectionId, host));
+    }
+    Set<String> ids = new LinkedHashSet<>();
+    for (CQLConfiguration.ClientRoute route : routes) {
+      if (!ids.add(route.getConnectionId())) {
+        throw new IllegalArgumentException("Duplicate connection ID: " + route.getConnectionId());
+      }
+    }
+    return routes;
+  }
+
+  private static int validateClientRoutes(
+      Configuration config, Field field, Field.ValidationOutput problems) {
+    String value = config.getString(field);
+    if (value == null || value.trim().isEmpty()) {
+      return 0;
+    }
+    try {
+      if (parseClientRoutes(value).isEmpty()) {
+        problems.accept(field, value, "At least one connection ID is required");
+        return 1;
+      }
+    } catch (IllegalArgumentException | NullPointerException e) {
+      problems.accept(
+          field,
+          value,
+          "Expected connectionId[=host],... where host has no port: " + e.getMessage());
+      return 1;
+    }
+    if (parseAddressTranslator(config.getString(ADDRESS_TRANSLATOR))
+        .filter(t -> t != CQLConfiguration.AddressTranslatorType.NONE)
+        .isPresent()) {
+      problems.accept(field, value, "Mutually exclusive with scylla.address.translator");
+      return 1;
+    }
+    return 0;
+  }
+
   public static final CQLConfiguration.AddressTranslatorType DEFAULT_ADDRESS_TRANSLATOR =
       CQLConfiguration.AddressTranslatorType.NONE;
   private static final List<String> ADDRESS_TRANSLATOR_VALUES =
@@ -728,6 +809,7 @@ public class ScyllaConnectorConfig extends CommonConnectorConfig {
               QUERY_OPTIONS_FETCH_SIZE,
               LOCAL_DC_NAME,
               ADDRESS_TRANSLATOR,
+              CLIENT_ROUTES,
               SSL_ENABLED,
               SSL_PROVIDER,
               SSL_TRUSTSTORE_PATH,
@@ -955,6 +1037,10 @@ public class ScyllaConnectorConfig extends CommonConnectorConfig {
   public CQLConfiguration.AddressTranslatorType getAddressTranslator() {
     return parseAddressTranslator(config.getString(ScyllaConnectorConfig.ADDRESS_TRANSLATOR))
         .orElse(DEFAULT_ADDRESS_TRANSLATOR);
+  }
+
+  public List<CQLConfiguration.ClientRoute> getClientRoutes() {
+    return parseClientRoutes(config.getString(ScyllaConnectorConfig.CLIENT_ROUTES));
   }
 
   public CdcOutputFormat getCdcOutputFormat() {

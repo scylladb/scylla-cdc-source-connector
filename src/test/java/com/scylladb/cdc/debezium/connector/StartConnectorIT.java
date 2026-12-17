@@ -1,7 +1,6 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.datastax.driver.core.Cluster;
-import com.datastax.driver.core.Session;
+import com.datastax.oss.driver.api.core.CqlSession;
 import java.util.List;
 import java.util.Properties;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -24,13 +23,8 @@ public class StartConnectorIT extends AbstractContainerBaseIT {
   public void canRegisterScyllaConnector(TestInfo testInfo) {
     String connectorName = connectorName(testInfo);
 
-    try (Cluster cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
+    try (CqlSession session = newCqlSession();
         KafkaConsumer<String, String> consumer = KafkaUtils.createStringConsumer()) {
-      Session session = cluster.connect();
       session.execute(
           "CREATE KEYSPACE IF NOT EXISTS "
               + "connectortest"

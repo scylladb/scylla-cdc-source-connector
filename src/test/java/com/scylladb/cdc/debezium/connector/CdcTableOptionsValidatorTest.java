@@ -94,4 +94,32 @@ public class CdcTableOptionsValidatorTest {
     assertTrue(errorMessage.contains("Error 2"));
     assertTrue(errorMessage.contains("; "));
   }
+
+  private static java.nio.ByteBuffer mapExtension(String... keyValues) {
+    java.nio.ByteBuffer buffer =
+        java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    buffer.putInt(keyValues.length / 2);
+    for (String s : keyValues) {
+      byte[] bytes = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      buffer.putInt(bytes.length).put(bytes);
+    }
+    buffer.flip();
+    return buffer;
+  }
+
+  @Test
+  void testParseMapExtension() {
+    assertEquals(
+        java.util.Map.of("enabled", "true", "preimage", "full"),
+        CdcTableOptionsValidator.parseMapExtension(
+            mapExtension("enabled", "true", "preimage", "full")));
+  }
+
+  @Test
+  void testParseMapExtensionRejectsTruncatedString() {
+    java.nio.ByteBuffer buffer = mapExtension("enabled", "true");
+    buffer.limit(buffer.limit() - 2);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> CdcTableOptionsValidator.parseMapExtension(buffer));
+  }
 }

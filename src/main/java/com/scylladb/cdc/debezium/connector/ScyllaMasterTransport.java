@@ -1,6 +1,6 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.datastax.driver.core.utils.UUIDs;
+import com.datastax.oss.driver.api.core.uuid.Uuids;
 import com.scylladb.cdc.model.GenerationId;
 import com.scylladb.cdc.model.StreamId;
 import com.scylladb.cdc.model.TableName;
@@ -115,7 +115,7 @@ public class ScyllaMasterTransport implements MasterTransport {
       return false;
     }
     UUID offsetUUID = UUID.fromString((String) offset.get(SourceInfo.WINDOW_START));
-    Date offsetDate = new Date(UUIDs.unixTimestamp(offsetUUID));
+    Date offsetDate = new Date(Uuids.unixTimestamp(offsetUUID));
     return offsetDate.after(until.toDate());
   }
 
