@@ -2,9 +2,8 @@ package com.scylladb.cdc.debezium.connector;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.datastax.driver.core.Cluster;
-import com.datastax.driver.core.Row;
-import com.datastax.driver.core.Session;
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.cql.Row;
 import com.google.common.util.concurrent.Uninterruptibles;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -103,12 +102,7 @@ public class CdcBatchPreimageMisalignmentIT extends AbstractContainerBaseIT {
     String fullTableName = keyspace + "." + table;
     String cdcLogTable = fullTableName + "_scylla_cdc_log";
 
-    try (Cluster cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
-        Session session = cluster.connect()) {
+    try (CqlSession session = newCqlSession()) {
 
       // Create keyspace and table with CDC preimage + postimage
       session.execute(
@@ -158,7 +152,7 @@ public class CdcBatchPreimageMisalignmentIT extends AbstractContainerBaseIT {
       assertFalse(updateRows.isEmpty(), "Should have UPDATE entries in CDC log");
 
       // Get the cdc$time from one of the update rows to find all related entries
-      java.util.UUID batchTime = updateRows.get(0).getUUID("cdc$time");
+      java.util.UUID batchTime = updateRows.get(0).getUuid("cdc$time");
 
       // Query all entries with the same cdc$time (preimage + delta + postimage)
       List<Row> allBatchEntries =
@@ -263,12 +257,7 @@ public class CdcBatchPreimageMisalignmentIT extends AbstractContainerBaseIT {
     String fullTableName = keyspace + "." + table;
     String connectorName = connectorName(testInfo);
 
-    try (Cluster cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
-        Session session = cluster.connect();
+    try (CqlSession session = newCqlSession();
         KafkaConsumer<String, String> consumer = KafkaUtils.createStringConsumer()) {
 
       // Create keyspace and table
@@ -370,12 +359,7 @@ public class CdcBatchPreimageMisalignmentIT extends AbstractContainerBaseIT {
     String fullTableName = keyspace + "." + table;
     String connectorName = connectorName(testInfo);
 
-    try (Cluster cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
-        Session session = cluster.connect();
+    try (CqlSession session = newCqlSession();
         KafkaConsumer<String, String> consumer = KafkaUtils.createStringConsumer()) {
 
       // Create keyspace and table
@@ -479,7 +463,7 @@ public class CdcBatchPreimageMisalignmentIT extends AbstractContainerBaseIT {
    * Waits for at least {@code expectedCount} CDC log entries of the given operation type to appear.
    */
   private void waitForCdcLogEntries(
-      Session session, String cdcLogTable, int operationType, int expectedCount) {
+      CqlSession session, String cdcLogTable, int operationType, int expectedCount) {
     long startTime = System.currentTimeMillis();
     while (System.currentTimeMillis() - startTime < CDC_LOG_TIMEOUT_MS) {
       List<Row> rows =

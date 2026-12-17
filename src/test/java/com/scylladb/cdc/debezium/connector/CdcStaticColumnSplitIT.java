@@ -5,9 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-import com.datastax.driver.core.Cluster;
-import com.datastax.driver.core.Row;
-import com.datastax.driver.core.Session;
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.cql.Row;
 import com.google.common.util.concurrent.Uninterruptibles;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -93,8 +92,7 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
     String fullTableName = keyspace + "." + tableName(testInfo);
     String cdcLogTable = fullTableName + "_scylla_cdc_log";
 
-    try (Cluster cluster = newCluster();
-        Session session = cluster.connect()) {
+    try (CqlSession session = newCqlSession()) {
 
       createKeyspace(session, keyspace);
       createTable(session, fullTableName, true);
@@ -111,7 +109,7 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
       List<List<Row>> groups =
           new ArrayList<>(
               rows.stream()
-                  .collect(Collectors.groupingBy(r -> r.getUUID("cdc$time").toString()))
+                  .collect(Collectors.groupingBy(r -> r.getUuid("cdc$time").toString()))
                   .values());
       groups.sort(Comparator.comparingInt(List::size));
 
@@ -174,8 +172,7 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
     String fullTableName = keyspace + "." + tableName(testInfo);
     String connectorName = connectorName(testInfo);
 
-    try (Cluster cluster = newCluster();
-        Session session = cluster.connect();
+    try (CqlSession session = newCqlSession();
         KafkaConsumer<String, String> consumer = KafkaUtils.createStringConsumer()) {
 
       createKeyspace(session, keyspace);
@@ -290,8 +287,7 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
     String fullTableName = keyspace + "." + tableName(testInfo);
     String connectorName = connectorName(testInfo);
 
-    try (Cluster cluster = newCluster();
-        Session session = cluster.connect();
+    try (CqlSession session = newCqlSession();
         KafkaConsumer<String, String> consumer = KafkaUtils.createStringConsumer()) {
 
       createKeyspace(session, keyspace);
@@ -336,8 +332,7 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
     String fullTableName = keyspace + "." + tableName(testInfo);
     String connectorName = connectorName(testInfo);
 
-    try (Cluster cluster = newCluster();
-        Session session = cluster.connect();
+    try (CqlSession session = newCqlSession();
         KafkaConsumer<String, String> consumer = KafkaUtils.createStringConsumer()) {
 
       createKeyspace(session, keyspace);
@@ -397,15 +392,8 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
   // Helpers
   // ---------------------------------------------------------------------------------------------
 
-  private Cluster newCluster() {
-    return Cluster.builder()
-        .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-        .withPort(scyllaDBContainer.getMappedPort(9042))
-        .build();
-  }
-
   /** ScyllaDB 2025.1.x cannot create a CDC log in a tablet keyspace (scylladb/scylladb#16317). */
-  private void createKeyspace(Session session, String keyspace) {
+  private void createKeyspace(CqlSession session, String keyspace) {
     session.execute(
         "CREATE KEYSPACE IF NOT EXISTS "
             + keyspace
@@ -413,7 +401,7 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
             + " AND tablets = {'enabled': false}");
   }
 
-  private void createTable(Session session, String fullTableName, boolean staticColumn) {
+  private void createTable(CqlSession session, String fullTableName, boolean staticColumn) {
     session.execute(
         "CREATE TABLE IF NOT EXISTS "
             + fullTableName
@@ -423,18 +411,18 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
             + " WITH cdc = {'enabled': true}");
   }
 
-  private void insertClusteredOnly(Session session, String fullTableName, int pk) {
+  private void insertClusteredOnly(CqlSession session, String fullTableName, int pk) {
     session.execute("INSERT INTO " + fullTableName + " (pk, ck, v) VALUES (" + pk + ", 0, 'v0')");
   }
 
   /** Writes the static column and a clustered column in one statement — the split trigger. */
-  private void updateTouchingStatic(Session session, String fullTableName, int pk) {
+  private void updateTouchingStatic(CqlSession session, String fullTableName, int pk) {
     session.execute(
         "UPDATE " + fullTableName + " SET w='w1', s='static1' WHERE pk=" + pk + " AND ck=0");
   }
 
   /** Writes the static column and a clustered column in one INSERT. */
-  private void insertTouchingStatic(Session session, String fullTableName, int pk) {
+  private void insertTouchingStatic(CqlSession session, String fullTableName, int pk) {
     session.execute(
         "INSERT INTO "
             + fullTableName
@@ -447,12 +435,12 @@ public class CdcStaticColumnSplitIT extends AbstractContainerBaseIT {
             + "')");
   }
 
-  private void updateClusteredOnly(Session session, String fullTableName, int pk) {
+  private void updateClusteredOnly(CqlSession session, String fullTableName, int pk) {
     session.execute("UPDATE " + fullTableName + " SET w='w1' WHERE pk=" + pk + " AND ck=0");
   }
 
   private void waitForCdcLogEntries(
-      Session session, String cdcLogTable, int operationType, int expectedCount) {
+      CqlSession session, String cdcLogTable, int operationType, int expectedCount) {
     long startTime = System.currentTimeMillis();
     while (System.currentTimeMillis() - startTime < CDC_LOG_TIMEOUT_MS) {
       List<Row> rows =

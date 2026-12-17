@@ -10,7 +10,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.datastax.driver.core.utils.UUIDs;
+import com.datastax.oss.driver.api.core.uuid.Uuids;
 import com.scylladb.cdc.model.GenerationId;
 import com.scylladb.cdc.model.StreamId;
 import com.scylladb.cdc.model.TableName;
@@ -435,9 +435,9 @@ class ScyllaOffsetMigrationTest {
   private static Map<String, Object> offset(long windowStartMs, long windowEndMs) {
     return Map.of(
         SourceInfo.WINDOW_START,
-        UUIDs.startOf(windowStartMs).toString(),
+        Uuids.startOf(windowStartMs).toString(),
         SourceInfo.WINDOW_END,
-        UUIDs.endOf(windowEndMs).toString());
+        Uuids.endOf(windowEndMs).toString());
   }
 
   private static void assertTaskState(

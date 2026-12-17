@@ -4,10 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.abort;
 
-import com.datastax.driver.core.Cluster;
-import com.datastax.driver.core.Row;
-import com.datastax.driver.core.Session;
-import com.datastax.driver.core.exceptions.InvalidQueryException;
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.cql.Row;
+import com.datastax.oss.driver.api.core.servererrors.InvalidQueryException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
@@ -31,12 +30,7 @@ public class TabletTaskParallelismIT extends AbstractContainerBaseIT {
     String table = "source_table";
     boolean connectorRegistrationAttempted = false;
 
-    try (Cluster cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
-        Session session = cluster.connect()) {
+    try (CqlSession session = newCqlSession()) {
       session.execute("DROP KEYSPACE IF EXISTS " + keyspace);
       try {
         session.execute(
@@ -67,12 +61,7 @@ public class TabletTaskParallelismIT extends AbstractContainerBaseIT {
       if (connectorRegistrationAttempted) {
         KafkaConnectUtils.removeConnector(connectorName);
       }
-      try (Cluster cluster =
-              Cluster.builder()
-                  .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                  .withPort(scyllaDBContainer.getMappedPort(9042))
-                  .build();
-          Session session = cluster.connect()) {
+      try (CqlSession session = newCqlSession()) {
         session.execute("DROP KEYSPACE IF EXISTS " + keyspace);
       }
     }
@@ -87,12 +76,7 @@ public class TabletTaskParallelismIT extends AbstractContainerBaseIT {
     String secondTable = "second_table";
     boolean connectorRegistrationAttempted = false;
 
-    try (Cluster cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
-        Session session = cluster.connect();
+    try (CqlSession session = newCqlSession();
         KafkaConsumer<String, String> consumer = KafkaUtils.createStringConsumer()) {
       session.execute("DROP KEYSPACE IF EXISTS " + keyspace);
       try {
@@ -168,18 +152,13 @@ public class TabletTaskParallelismIT extends AbstractContainerBaseIT {
       if (connectorRegistrationAttempted) {
         KafkaConnectUtils.removeConnector(connectorName);
       }
-      try (Cluster cluster =
-              Cluster.builder()
-                  .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                  .withPort(scyllaDBContainer.getMappedPort(9042))
-                  .build();
-          Session session = cluster.connect()) {
+      try (CqlSession session = newCqlSession()) {
         session.execute("DROP KEYSPACE IF EXISTS " + keyspace);
       }
     }
   }
 
-  private static Date generationTimestamp(Session session, String keyspace, String table) {
+  private static Date generationTimestamp(CqlSession session, String keyspace, String table) {
     Row row =
         session
             .execute(
@@ -189,7 +168,7 @@ public class TabletTaskParallelismIT extends AbstractContainerBaseIT {
                     + table
                     + "' LIMIT 1")
             .one();
-    return row == null ? null : row.getTimestamp("timestamp");
+    return row == null ? null : Date.from(row.getInstant("timestamp"));
   }
 
   private static void awaitRunningTasks(
