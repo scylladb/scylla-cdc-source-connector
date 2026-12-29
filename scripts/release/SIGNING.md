@@ -8,78 +8,87 @@ The public certificate in `publisher.asc` is safe to commit and is registered on
 * Identity: `ScyllaDB Publisher (scylladb/scylla-cdc-source-connector) <publish.code@scylladb.com>`
 * Expiration: `2028-10-19T15:46:37+00:00`
 
-Choose **Release** (`release.yml`) to publish or **Release dry run**
-(`release-dry-run.yml`) to stage an unpublished Central deployment. Both accept
-`target-tag` and an optional `release-version`. Only Release offers `skip-tests`;
-dry runs always run project tests during validation. The dry-run workflow has
-read-only repository permissions and contains no release-blocker checks, SCM push,
-GitHub Release creation, or Confluent notification steps.
+## Release through a pull request
 
-Both workflows use the same local composite actions for validation and signed
-preparation, and the same Make recipes and signing helpers for release operations.
-Each workflow first calls the shared `release-credential-safety.yml` workflow.
+Releases are published from a merged, version-only pull request. Nothing is pushed
+to `master`: the signed release commit is published through its tag.
+
+1. From a clean checkout of current `master`, generate the version change and push it
+   to a `release/VERSION` branch of this repository (not a fork):
+
+   ```bash
+   git switch -c release/1.2.1 origin/master
+   python3 scripts/release/release_pr.py prepare --version 1.2.1
+   git commit -am 'Release 1.2.1'
+   git push origin release/1.2.1
+   ```
+
+2. Open the pull request against `master`. Keep exactly one commit. **Release PR**
+   (`release-pr.yml`) recomputes the change from the base revision and rejects any other
+   difference, checks release blockers, runs the shared release tooling checks and project
+   tests, and builds the release profile unsigned. It has no release credentials.
+3. After approval and a successful **Release PR validation** job, use **Squash and
+   merge**. `master` requires signed commits, which GitHub's rebase merge does not
+   create. If `master` advanced, update the branch and let validation run again first.
+4. The merge starts **Release** (`release.yml`). Its `handoff` job checks the PR, the
+   exact merged source and the successful validation of that PR head. The `release` job
+   repeats those checks, then waits for approval of the `release` environment.
+5. Maven prepares the signed release commit and tag from the parent of the merged
+   commit. Publication stops unless the tagged source equals the merged PR exactly.
+   After Central accepts the release, only the tag is pushed. `master` may advance
+   during publication without affecting the release.
+6. Reopen development with an ordinary reviewed PR. Another release cannot be prepared
+   until it merges:
+
+   ```bash
+   python3 scripts/release/release_pr.py prepare-next --version 1.2.2-SNAPSHOT
+   ```
+
+If a merged release never started publishing, dispatch **Release** from `master` with
+its PR number. The same checks apply. Do not use this after a partial publication;
+follow the recovery steps below.
+
+## Dry run
+
+**Release dry run** (`release-dry-run.yml`) stages an unpublished Central deployment
+from `master` or a historical `vX.Y.Z` tag, with an optional `release-version`. It has
+read-only repository permissions and no blocker checks, tag push, GitHub Release or
+Confluent notification. Its `validate` job tests and builds without credentials, records
+the exact commit and rejects `master` if it has advanced. Its `release` job uses a fresh
+runner and the same signing and staging recipes as a release.
+
+Any open issue or pull request labelled `release-blocker` stops Release PR validation
+and Release. Close the item or remove its label once it is resolved.
+
+## Tooling checks
+
+Release PRs and dry runs call the shared `release-credential-safety.yml` workflow.
 Workflow lint and policy checks, Python output-capture tests, Python signing tests,
 the remaining Python helper tests, and JavaScript automation tests run in parallel
 on separate runners without production credentials. The signing tests use
-disposable keys and local fixture repositories. These checks always run for
-release and dry-run dispatches, even when `skip-tests` is selected.
-
-Tooling checks download actionlint through the Go module proxy and JavaScript
-dependencies through setup-node and the npm registry. Both release workflows
-require these services as well as Maven Central. A tooling failure blocks
-validation and approval; there is no bypass. Dispatch branch and input checks,
-and Release's first blocker check, wait for all tooling jobs to pass. Invalid
-dispatches therefore wait for tooling checks, and a tooling failure can prevent
-the more specific validation error from appearing.
+disposable keys and local fixture repositories. A tooling failure blocks the release;
+there is no bypass. These checks download actionlint through the Go module proxy and
+JavaScript dependencies through setup-node and the npm registry.
 
 The same checks run on pull requests and pushes to `master` only when release
 scripts, release composite actions, the checked workflows, automation scripts or
 configuration, the Makefile, Maven launcher configuration, or `pom.xml` change.
 POM edits, including dependency and release-plugin updates, run the suite because
 the policy and signing tests read the real POM and use its plugin versions.
-Ordinary source and documentation outside `scripts/release` skip this workflow;
-release validation still checks the POM and builds the selected target before
-approval.
+Ordinary source and documentation outside `scripts/release` skip this workflow.
 
-After the tooling checks pass, each workflow runs a `validate` job on its own
-runner without production signing or package-publishing credentials.
-Shown as `Pre-release checks`, it checks the dispatch branch, target-tag and
-optional release-version syntax before setting up Java or Maven. It checks the
-release configuration and target policy, then builds the release profile with
-signing disabled. Project tests run here unless `skip-tests`
-is selected for a real release.
-Validation records the exact target commit as a job output and rechecks `master`
-after the build, before approval is requested. Release also checks release
-blockers before validation, after the build, after approval, and before
-publication. Any open issue or pull request labelled `release-blocker` blocks
-Release, including historical tag releases and runs with `skip-tests` selected.
-Each check reads every page of blockers and fails if the GitHub API cannot be
-queried. Close the item or remove its label once the blocker is resolved.
-The summary explains that the remaining approval grants access to
-release credentials.
-
-Each workflow's `release` job depends on successful validation and uses a fresh
-runner. Only this job uses the GitHub deployment environment `release`, so approval
-is requested after validation finishes. It checks out the validated commit, rejects `master` if
-it has advanced, and independently checks target policy before importing keys.
-It does not restore the validation workspace or Maven cache. Signed preparation,
-signature verification, and publication or dry-run staging happen after approval;
-project tests are not repeated with production credentials. Historical tags are
-resolved only by validation, so moving a tag during the approval wait cannot change
-the source.
+## Release environment
 
 Job-level concurrency uses the same `connector-release` group for both workflows
 and serializes only `release`, including signed dry runs, with
-`cancel-in-progress: false`. Validation can run while another release is waiting
-for approval or publishing. The protected job still rechecks the validated commit
-after approval; Release also rechecks blockers, since either can change while it
-waits.
+`cancel-in-progress: false`. Release rechecks the merged PR and blockers after approval,
+since either can change while it waits.
 With the default single pending slot, a newer queued release job can replace a
 pending one; an active publishing job is never canceled by this concurrency rule.
 Cancel obsolete approval waits deliberately.
 See [GitHub's concurrency rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
-Before running it, a repository owner must create that environment if missing,
+Before the first release, a repository owner must create the `release` environment if missing,
 or verify its existing protection and secrets. The environment must
 require approval by `scylladb/drivers` (self-review allowed, administrator bypass
 disabled), allow deployments only from `master`, and store
@@ -157,9 +166,9 @@ blocks publication.
 Both jobs check out the workflow's launch SHA and preserve its current Makefile,
 guard, signing and asset helpers, public certificate, and shared blocker/Maven
 setup scripts before selecting the target source. Test files are not preserved.
-The release job uses the validated commit SHA instead of resolving the input ref
-again. Explicit recursive Makefile selection keeps every phase on those preserved
-recipes. Target POM and source files still come from the selected checkout and
+The release job uses an exact commit SHA: the merged commit's parent for a release, or
+the validated commit for a dry run. Explicit recursive Makefile selection keeps every
+phase on those preserved recipes. Target POM and source files still come from the selected checkout and
 must pass credential safety checks before any signing key is imported.
 
 Complex checks can run before preparation or against signed outputs after a session
@@ -263,9 +272,9 @@ and sanitization failures produce fixed diagnostics. No raw output is spooled.
 Forced cancellation can stop capture before logs are written. The signing helper
 allows its owned process group a two-second grace before forced termination;
 this does not guarantee complete cancellation diagnostics.
-After Central publication succeeds for `master`, the workflow pushes the signed
-commits and tag before signing GitHub assets so an asset-signing failure leaves
-the prepared Git objects available for recovery.
+After Central publication succeeds, the workflow pushes the signed tag before signing
+GitHub assets, so an asset-signing failure leaves the prepared Git objects available
+for recovery.
 
 After a partial release, **do not rerun preparation or the entire workflow**. Record
 the original launch SHA, `RELEASE_BASE_COMMIT`, prepared tag and signed commit IDs,
@@ -287,9 +296,9 @@ overwrite published assets or start another release to hide the partial result.
    appropriate. Never upload another release version to hide an uncertain result.
    Published coordinates are immutable.
 3. If publication succeeded but SCM push failed, recover the exact signed release
-   and development commits plus annotated tag from an intact original local
+   commit and annotated tag from an intact original local
    checkout or a trusted retained copy. Verify them with the public certificate and original baseline,
-   check the remote branch and tag, then reconcile and push those exact objects.
+   check that the remote tag is absent, then push that exact tag.
    Sanitized log artifacts alone cannot reconstruct Git objects. If the objects
    are unavailable, stop and investigate rather than recreate or move the tag.
 4. If GitHub publication stopped, inspect whether the release is still a draft
@@ -304,8 +313,6 @@ overwrite published assets or start another release to hide the partial result.
 5. If only Confluent notification failed, send the message in the workflow summary
    or fallback issue manually. Do not run Maven or publish again.
 
-Historical releases continue to use the predecessor of the requested `vX.Y.Z` tag,
-subject to the same credential safety checks. Only the validated SHA is handed to
-the release runner. As before, historical targets do not push changes, create a
-GitHub release or send email. Old POMs with unsupported signing/publishing plugins
+Historical targets are supported only by the dry run, which uses the predecessor of the
+requested `vX.Y.Z` tag. Old POMs with unsupported signing or publishing plugins
 are rejected before importing credentials.

@@ -56,7 +56,9 @@ def artifacts():
 
 
 def publish():
-    tag, _ = identity()
+    import release_pr  # Only publication needs the release PR helpers.
+
+    tag, version = identity()
     files = artifacts()
     # Publication verifies existing signatures with public material only.
     if any(not Path(str(path) + ".asc").is_file() for path in files):
@@ -76,8 +78,10 @@ def publish():
         raise signing.SigningError("Could not inspect GitHub release; no publication attempted.")
     if repository["release"] is not None:
         raise signing.SigningError("GitHub release or draft already exists; inspect and recover it manually.")
+    previous = release_pr.previous_tag(version)
     signing.run(["gh", "release", "create", tag, *assets, "--verify-tag", "--draft",
-                 "--title", tag, "--generate-notes"], timeout=1800)
+                 "--title", tag, "--generate-notes",
+                 *(["--notes-start-tag", previous] if previous else [])], timeout=1800)
     # A failed create/upload leaves its draft unpublished for manual recovery.
     signing.run(["gh", "release", "edit", tag, "--draft=false"], timeout=1800)
 

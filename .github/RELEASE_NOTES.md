@@ -10,9 +10,9 @@ inspect and recover it manually.
 Signing, credential checks, release blockers, and Confluent notifications remain
 part of the existing release process. The separate Release dry run workflow stages
 an unpublished Central deployment and always runs project tests during validation.
-GitHub release publication remains limited to the Release workflow's `master`
-path. Do not rerun the entire Release workflow to retry an upload: it prepares a
-new Maven version.
+GitHub release publication remains limited to the Release workflow, which starts
+when a release pull request is merged. Do not rerun the entire Release workflow to
+retry an upload: it prepares and publishes the release again.
 
 `.github/release.yml` excludes PRs labeled `omit-from-release-notes`. The label is
 for GitHub release presentation. Local Jira label-event callers ignore its manual
@@ -57,8 +57,8 @@ and serialized runs are bounded checks, not atomicity or race-freedom guarantees
 ## Before generating notes
 
 Publication stays asynchronous. No automatic release/classification gate or
-follow-up synchronization is scheduled. Before starting a new Release workflow
-or `make github-release` publication:
+follow-up synchronization is scheduled. Before merging a release pull request
+or running `make github-release`:
 
 1. Identify every PR in the intended release range since the previous release,
    including merged PRs that predate this workflow. Inspect the complete paginated
