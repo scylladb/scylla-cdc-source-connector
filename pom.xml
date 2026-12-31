@@ -224,8 +224,8 @@
         <maven.compiler.testRelease>17</maven.compiler.testRelease>
         <debezium.version>3.7.1.Final</debezium.version>
         <kafka.version>8.4.1-ccs</kafka.version>
-        <scylla.driver.version>3.13.0.0</scylla.driver.version>
-        <scylla.cdc.java.version>1.3.18</scylla.cdc.java.version>
+        <scylla.driver4.version>4.19.4.0</scylla.driver4.version>
+        <scylla.cdc.java.version>1.3.19-SNAPSHOT</scylla.cdc.java.version>
         <flogger.version>0.9</flogger.version>
         <slf4j.version>1.7.36</slf4j.version>
         <!-- added for transitive dependencies -->
@@ -357,7 +357,7 @@
         </dependency>
         <dependency>
             <groupId>com.scylladb</groupId>
-            <artifactId>scylla-cdc-driver3</artifactId>
+            <artifactId>scylla-cdc-driver4</artifactId>
             <version>${scylla.cdc.java.version}</version>
         </dependency>
         <dependency>
@@ -446,11 +446,10 @@
             <scope>test</scope>
         </dependency>
 
-        <!-- FIXME: Delete this dependency:-->
         <dependency>
             <groupId>com.scylladb</groupId>
-            <artifactId>scylla-driver-core</artifactId>
-            <version>${scylla.driver.version}</version>
+            <artifactId>java-driver-core</artifactId>
+            <version>${scylla.driver4.version}</version>
             <exclusions>
                 <exclusion>
                     <groupId>com.google.guava</groupId>

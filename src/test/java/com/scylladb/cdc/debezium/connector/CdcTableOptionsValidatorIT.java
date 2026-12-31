@@ -4,8 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.datastax.driver.core.Cluster;
-import com.datastax.driver.core.Session;
+import com.datastax.oss.driver.api.core.CqlSession;
 import com.scylladb.cdc.debezium.connector.ScyllaConnectorConfig.CdcIncludeMode;
 import com.scylladb.cdc.model.TableName;
 import java.util.Set;
@@ -18,8 +17,7 @@ import org.junit.jupiter.api.Test;
  * detects when table CDC options (preimage/postimage) are missing or misconfigured.
  */
 public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
-  private static Session session;
-  private static Cluster cluster;
+  private static CqlSession session;
 
   private static final String KEYSPACE = "cdc_options_test";
   private static final String TABLE_NO_PREIMAGE = "table_no_preimage";
@@ -30,12 +28,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
   @BeforeAll
   public static void setupClass() {
-    cluster =
-        Cluster.builder()
-            .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-            .withPort(scyllaDBContainer.getMappedPort(9042))
-            .build();
-    session = cluster.connect();
+    session = newCqlSession();
 
     // Create keyspace
     session.execute(
@@ -106,7 +99,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
       for (String table : tables) {
         // Query system_schema.tables directly to check if the table exists
         // This is more reliable than relying on cached cluster metadata
-        com.datastax.driver.core.ResultSet rs =
+        com.datastax.oss.driver.api.core.cql.ResultSet rs =
             session.execute(
                 "SELECT table_name FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?",
                 keyspace,
@@ -119,13 +112,8 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
       if (allTablesVisible) {
         // Force metadata refresh by closing and reopening the cluster connection
-        cluster.close();
-        cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
-        session = cluster.connect();
+        session.close();
+        session = newCqlSession();
         return;
       }
 
@@ -149,9 +137,6 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
       session.execute("DROP KEYSPACE IF EXISTS " + KEYSPACE);
       session.close();
     }
-    if (cluster != null) {
-      cluster.close();
-    }
   }
 
   @Test
@@ -161,7 +146,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_NO_PREIMAGE));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertFalse(result.hasErrors(), "Should not have errors when mode is NONE");
     assertFalse(result.hasMissingTables(), "Should not have missing tables");
@@ -174,7 +159,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_NO_PREIMAGE));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertTrue(result.hasErrors(), "Should have errors when preimage is required but not enabled");
     assertEquals(1, result.getErrors().size());
@@ -190,7 +175,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_WITH_PREIMAGE));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertFalse(result.hasErrors(), "Should not have errors when preimage is enabled");
   }
@@ -202,7 +187,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_NO_PREIMAGE));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertTrue(result.hasErrors(), "Should have errors when postimage is required but not enabled");
     assertEquals(1, result.getErrors().size());
@@ -218,7 +203,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_WITH_POSTIMAGE));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertFalse(result.hasErrors(), "Should not have errors when postimage is enabled");
   }
@@ -230,7 +215,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_WITH_BOTH));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertFalse(
         result.hasErrors(), "Should not have errors when both preimage and postimage are enabled");
@@ -243,7 +228,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_WITH_PREIMAGE));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertTrue(result.hasErrors(), "Should have errors when postimage is required but not enabled");
     assertEquals(1, result.getErrors().size());
@@ -257,7 +242,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, "nonexistent_table"));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertFalse(result.hasErrors(), "Missing tables should not cause errors");
     assertTrue(result.hasMissingTables(), "Should report missing table");
@@ -274,7 +259,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName("nonexistent_keyspace", "some_table"));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertFalse(result.hasErrors(), "Missing keyspace should not cause errors");
     assertTrue(result.hasMissingTables(), "Should report missing table");
@@ -287,7 +272,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
 
     Set<TableName> tables = Set.of(new TableName(KEYSPACE, TABLE_NO_CDC));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertTrue(result.hasErrors(), "Should have errors when CDC is not enabled");
     assertTrue(
@@ -305,7 +290,7 @@ public class CdcTableOptionsValidatorIT extends AbstractContainerBaseIT {
             new TableName(KEYSPACE, TABLE_WITH_PREIMAGE),
             new TableName(KEYSPACE, TABLE_NO_PREIMAGE));
 
-    CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tables);
+    CdcTableOptionsValidator.ValidationResult result = validator.validate(session, tables);
 
     assertTrue(result.hasErrors(), "Should have errors for table without preimage");
     assertEquals(1, result.getErrors().size(), "Should only have one error");

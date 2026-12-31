@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mockConstruction;
 
 import com.scylladb.cdc.cql.CQLConfiguration;
-import com.scylladb.cdc.cql.driver3.Driver3Session;
+import com.scylladb.cdc.cql.driver4.Driver4Session;
 import io.debezium.config.Configuration;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -55,7 +55,7 @@ class ScyllaSessionBuilderTest {
     // Capture the real library configuration without opening a connection to ScyllaDB.
     try (var sessions =
         mockConstruction(
-            Driver3Session.class,
+            Driver4Session.class,
             (session, context) ->
                 sessionConfiguration.set((CQLConfiguration) context.arguments().get(0)))) {
       new ScyllaSessionBuilder(new ScyllaConnectorConfig(configuration)).build();

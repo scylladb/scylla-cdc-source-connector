@@ -1,6 +1,6 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.scylladb.cdc.cql.driver3.Driver3Session;
+import com.scylladb.cdc.cql.driver4.Driver4Session;
 import io.netty.handler.ssl.SslProvider;
 import java.net.InetSocketAddress;
 import java.util.HashMap;
@@ -17,7 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * JVM-global cache of {@link Driver3Session} instances shared between Kafka Connect tasks that
+ * JVM-global cache of {@link Driver4Session} instances shared between Kafka Connect tasks that
  * target the same Scylla cluster with identical connection parameters.
  *
  * <p>Each Kafka Connect task previously created its own independent CQL session, leading to N
@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * + max_queue_size)} per node, which could overwhelm the cluster.
  *
  * <p>This cache ensures that tasks running in the same JVM with identical connection configurations
- * share a single underlying {@link Driver3Session}. Sessions are reference-counted: the first task
+ * share a single underlying {@link Driver4Session}. Sessions are reference-counted: the first task
  * to {@link #acquire} a session creates it, subsequent tasks increment the reference count, and
  * {@link #release} decrements it. The session is closed only when the last task releases it.
  *
@@ -51,14 +51,14 @@ public final class SharedSessionCache {
   private SharedSessionCache() {}
 
   /**
-   * Acquires a shared {@link Driver3Session} for the given configuration. If an identical session
+   * Acquires a shared {@link Driver4Session} for the given configuration. If an identical session
    * already exists in the cache, its reference count is incremented and the existing session is
    * returned. Otherwise, a new session is created and cached.
    *
    * @param configuration the connector configuration determining the session identity
-   * @return a shared Driver3Session instance
+   * @return a shared Driver4Session instance
    */
-  public static Driver3Session acquire(ScyllaConnectorConfig configuration) {
+  public static Driver4Session acquire(ScyllaConnectorConfig configuration) {
     SessionKey key = SessionKey.from(configuration);
     AtomicReference<Exception> creationError = new AtomicReference<>();
     RefCountedSession refCounted =
@@ -75,7 +75,7 @@ public final class SharedSessionCache {
               // existing is stale or null -- try to create new session
               try {
                 LOGGER.info("Creating new shared CQL session for {}", k.summary());
-                Driver3Session session = new ScyllaSessionBuilder(configuration).build();
+                Driver4Session session = new ScyllaSessionBuilder(configuration).build();
                 return new RefCountedSession(session);
               } catch (Exception e) {
                 LOGGER.error("Failed to create shared CQL session for {}", k.summary(), e);
@@ -178,7 +178,7 @@ public final class SharedSessionCache {
   }
 
   /**
-   * A reference-counted wrapper around a {@link Driver3Session}. The session is closed only when
+   * A reference-counted wrapper around a {@link Driver4Session}. The session is closed only when
    * the reference count drops to zero.
    *
    * <p>Thread safety: All state-changing methods (retainIfOpen, release, close) must only be called
@@ -187,17 +187,17 @@ public final class SharedSessionCache {
    * operations, not for cross-thread visibility outside compute().
    */
   private static final class RefCountedSession {
-    private final Driver3Session session;
+    private final Driver4Session session;
     private final AtomicInteger refs;
     private final AtomicBoolean closed;
 
-    RefCountedSession(Driver3Session session) {
+    RefCountedSession(Driver4Session session) {
       this.session = session;
       this.refs = new AtomicInteger(1);
       this.closed = new AtomicBoolean(false);
     }
 
-    Driver3Session session() {
+    Driver4Session session() {
       return session;
     }
 
@@ -209,7 +209,7 @@ public final class SharedSessionCache {
      * The retry logic in {@code ScyllaStreamingChangeEventSource.runWorker()} mitigates this by
      * retrying on transient failures, which will eventually trigger release and re-acquisition.
      * Checking actual session health requires upstream changes to expose {@code isClosed()} from
-     * {@code Driver3Session}.
+     * {@code Driver4Session}.
      *
      * @return true if the session was successfully retained, false if it was already closed
      */
@@ -253,6 +253,7 @@ public final class SharedSessionCache {
     private final String consistencyLevel;
     private final String localDC;
     private final String addressTranslator;
+    private final String clientRoutes;
     private final boolean sslEnabled;
     private final String sslProvider;
     private final String trustStorePath;
@@ -277,6 +278,7 @@ public final class SharedSessionCache {
         String consistencyLevel,
         String localDC,
         String addressTranslator,
+        String clientRoutes,
         boolean sslEnabled,
         String sslProvider,
         String trustStorePath,
@@ -299,6 +301,7 @@ public final class SharedSessionCache {
       this.consistencyLevel = consistencyLevel;
       this.localDC = localDC;
       this.addressTranslator = addressTranslator;
+      this.clientRoutes = clientRoutes;
       this.sslEnabled = sslEnabled;
       this.sslProvider = sslProvider;
       this.trustStorePath = trustStorePath;
@@ -328,6 +331,7 @@ public final class SharedSessionCache {
           config.getConsistencyLevel().name(),
           config.getLocalDCName(),
           config.getAddressTranslator().name(),
+          config.getClientRoutes().toString(),
           config.getSslEnabled(),
           config.getSslEnabled()
               ? (config.getSslProvider() != null
@@ -370,6 +374,7 @@ public final class SharedSessionCache {
           && Objects.equals(consistencyLevel, that.consistencyLevel)
           && Objects.equals(localDC, that.localDC)
           && Objects.equals(addressTranslator, that.addressTranslator)
+          && Objects.equals(clientRoutes, that.clientRoutes)
           && Objects.equals(sslProvider, that.sslProvider)
           && Objects.equals(trustStorePath, that.trustStorePath)
           && Objects.equals(trustStorePassword, that.trustStorePassword)
@@ -395,6 +400,7 @@ public final class SharedSessionCache {
           consistencyLevel,
           localDC,
           addressTranslator,
+          clientRoutes,
           sslEnabled,
           sslProvider,
           trustStorePath,

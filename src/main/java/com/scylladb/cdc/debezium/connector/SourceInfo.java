@@ -1,6 +1,6 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.datastax.driver.core.utils.Bytes;
+import com.datastax.oss.protocol.internal.util.Bytes;
 import com.scylladb.cdc.model.TableName;
 import com.scylladb.cdc.model.TaskId;
 import com.scylladb.cdc.model.worker.ChangeId;

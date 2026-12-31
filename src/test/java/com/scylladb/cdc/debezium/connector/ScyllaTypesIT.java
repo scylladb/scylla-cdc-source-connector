@@ -3,8 +3,7 @@ package com.scylladb.cdc.debezium.connector;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
-import com.datastax.driver.core.Cluster;
-import com.datastax.driver.core.Session;
+import com.datastax.oss.driver.api.core.CqlSession;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -53,8 +52,7 @@ public abstract class ScyllaTypesIT<K, V> extends AbstractContainerBaseIT {
   private static final Set<String> DYNAMIC_SOURCE_FIELDS =
       Set.of("ts_ms", "ts_ns", "ts_us", "sequence", "version");
 
-  static Cluster cluster;
-  static Session session;
+  static CqlSession session;
   private static final Object SESSION_LOCK = new Object();
 
   private final AtomicInteger pkTicket = new AtomicInteger(1);
@@ -296,13 +294,8 @@ public abstract class ScyllaTypesIT<K, V> extends AbstractContainerBaseIT {
   @BeforeAll
   public void setupSuite(TestInfo testInfo) {
     synchronized (SESSION_LOCK) {
-      if (cluster == null || cluster.isClosed()) {
-        cluster =
-            Cluster.builder()
-                .addContactPoint(scyllaDBContainer.getContactPoint().getHostName())
-                .withPort(scyllaDBContainer.getMappedPort(9042))
-                .build();
-        session = cluster.connect();
+      if (session == null || session.isClosed()) {
+        session = newCqlSession();
       }
     }
 

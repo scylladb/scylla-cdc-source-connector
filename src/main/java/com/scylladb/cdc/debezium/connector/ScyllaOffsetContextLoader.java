@@ -1,7 +1,7 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.datastax.driver.core.utils.Bytes;
-import com.datastax.driver.core.utils.UUIDs;
+import com.datastax.oss.driver.api.core.uuid.Uuids;
+import com.datastax.oss.protocol.internal.util.Bytes;
 import com.scylladb.cdc.model.StreamId;
 import com.scylladb.cdc.model.TaskId;
 import com.scylladb.cdc.model.Timestamp;
@@ -139,12 +139,12 @@ final class ScyllaOffsetContextLoader {
     Timestamp windowStart =
         new Timestamp(
             new Date(
-                UUIDs.unixTimestamp(
+                Uuids.unixTimestamp(
                     UUID.fromString((String) offset.get(SourceInfo.WINDOW_START)))));
     Timestamp windowEnd =
         new Timestamp(
             new Date(
-                UUIDs.unixTimestamp(UUID.fromString((String) offset.get(SourceInfo.WINDOW_END)))));
+                Uuids.unixTimestamp(UUID.fromString((String) offset.get(SourceInfo.WINDOW_END)))));
     Optional<ChangeId> changeId = Optional.empty();
     if (offset.containsKey(SourceInfo.CHANGE_ID_STREAM_ID)
         && offset.containsKey(SourceInfo.CHANGE_ID_TIME)) {

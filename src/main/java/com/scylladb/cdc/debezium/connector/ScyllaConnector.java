@@ -1,16 +1,14 @@
 package com.scylladb.cdc.debezium.connector;
 
-import com.datastax.driver.core.Cluster;
 import com.scylladb.cdc.cql.CQLConfiguration.ConsistencyLevel;
-import com.scylladb.cdc.cql.driver3.Driver3MasterCQL;
-import com.scylladb.cdc.cql.driver3.Driver3Session;
+import com.scylladb.cdc.cql.driver4.Driver4MasterCQL;
+import com.scylladb.cdc.cql.driver4.Driver4Session;
 import com.scylladb.cdc.debezium.connector.ScyllaConnectorConfig.CdcIncludeMode;
 import com.scylladb.cdc.model.TableName;
 import com.scylladb.cdc.model.master.Master;
 import com.scylladb.cdc.model.master.MasterConfiguration;
 import io.debezium.config.Configuration;
 import io.debezium.util.Threads;
-import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +40,7 @@ public class ScyllaConnector extends SourceConnector {
   // Used by background generation master.
   private ScyllaMasterTransport masterTransport;
   private ExecutorService masterExecutor;
-  private Driver3Session masterSession;
+  private Driver4Session masterSession;
   private volatile TaskReconfigurationRefresher taskReconfigurationRefresher;
   // Detected once here rather than by every task: the probe opens a connection per shard.
   private ScyllaVersion scyllaVersion;
@@ -94,7 +92,7 @@ public class ScyllaConnector extends SourceConnector {
 
   private Master buildMaster(ScyllaConnectorConfig connectorConfig) {
     this.masterSession = new ScyllaSessionBuilder(connectorConfig).build();
-    Driver3MasterCQL cql = new Driver3MasterCQL(masterSession);
+    Driver4MasterCQL cql = new Driver4MasterCQL(masterSession);
     this.masterTransport = new ScyllaMasterTransport(context(), connectorConfig);
     Set<TableName> tableNames = connectorConfig.getTableNames();
     MasterConfiguration masterConfiguration =
@@ -253,19 +251,13 @@ public class ScyllaConnector extends SourceConnector {
       return;
     }
 
-    // Build a separate cluster connection for metadata queries
-    Cluster.Builder clusterBuilder = Cluster.builder();
-    for (InetSocketAddress contactPoint : connectorConfig.getContactPoints()) {
-      clusterBuilder.addContactPoint(contactPoint.getHostString()).withPort(contactPoint.getPort());
-    }
-    if (connectorConfig.getUser() != null && connectorConfig.getPassword() != null) {
-      clusterBuilder.withCredentials(connectorConfig.getUser(), connectorConfig.getPassword());
-    }
-
-    try (Cluster cluster = clusterBuilder.build()) {
+    // Build a separate session for metadata queries, with the connector's connection settings.
+    try (MetadataSession session =
+        new MetadataSession(new ScyllaSessionBuilder(connectorConfig).cqlConfiguration())) {
       CdcTableOptionsValidator validator =
           new CdcTableOptionsValidator(includeBefore, includeAfter);
-      CdcTableOptionsValidator.ValidationResult result = validator.validate(cluster, tableNames);
+      CdcTableOptionsValidator.ValidationResult result =
+          validator.validate(session.cqlSession(), tableNames);
 
       // Report errors for tables with wrong CDC configuration
       if (result.hasErrors()) {

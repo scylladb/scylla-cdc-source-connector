@@ -7,8 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.datastax.driver.core.EndPoint;
-import com.datastax.driver.core.exceptions.BusyPoolException;
+import com.datastax.oss.driver.api.core.connection.BusyConnectionException;
 import com.scylladb.cdc.cql.WorkerCQL;
 import com.scylladb.cdc.cql.WorkerCQL.Reader;
 import com.scylladb.cdc.model.ExponentialRetryBackoffWithJitter;
@@ -29,7 +28,6 @@ import io.debezium.config.Configuration;
 import io.debezium.pipeline.source.spi.ChangeEventSource;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -49,7 +47,6 @@ import org.junit.jupiter.api.Test;
 public class ScyllaStreamingChangeEventSourceRetryTest {
 
   private static final String HOST = "127.0.0.1:9042";
-  private static final EndPoint TEST_ENDPOINT = () -> new InetSocketAddress("127.0.0.1", 9042);
 
   @Test
   void runWorker_retriesTransientStartupFailure() throws Exception {
@@ -85,7 +82,7 @@ public class ScyllaStreamingChangeEventSourceRetryTest {
         assertThrows(
             ConnectException.class,
             () -> invokeRunWorker(source, context, taskContext, worker.worker()));
-    assertInstanceOf(BusyPoolException.class, ex.getCause());
+    assertInstanceOf(BusyConnectionException.class, ex.getCause());
     assertEquals(1, worker.prepareCalls());
   }
 
@@ -238,7 +235,7 @@ public class ScyllaStreamingChangeEventSourceRetryTest {
     @Override
     public void prepare(Set<TableName> tables) throws InterruptedException, ExecutionException {
       if (prepareCalls.getAndIncrement() < startupFailures) {
-        throw new ExecutionException(new BusyPoolException(TEST_ENDPOINT, 100));
+        throw new ExecutionException(new BusyConnectionException(100));
       }
     }
 

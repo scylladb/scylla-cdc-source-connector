@@ -1,5 +1,6 @@
 package com.scylladb.cdc.debezium.connector;
 
+import com.datastax.oss.driver.api.core.CqlSession;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import com.google.common.flogger.FluentLogger;
@@ -7,6 +8,7 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -441,6 +443,16 @@ public abstract class AbstractContainerBaseIT {
 
   /** Container for ScyllaDB */
   protected static ScyllaDBContainer scyllaDBContainer;
+
+  /** Opens a driver session to the test's ScyllaDB container through its mapped port. */
+  protected static CqlSession newCqlSession() {
+    return CqlSession.builder()
+        .addContactPoint(
+            new InetSocketAddress(
+                scyllaDBContainer.getContactPoint().getHostName(),
+                scyllaDBContainer.getMappedPort(9042)))
+        .build();
+  }
 
   /**
    * Start the Kafka infrastructure containers based on the provider configuration. For Apache
