@@ -11,6 +11,7 @@ const root = join(__dirname, '../..');
 const load = path => yaml.load(readFileSync(join(root, path), 'utf8'));
 const workflows = ['release', 'release-dry-run'].map(name =>
   load(`.github/workflows/${name}.yml`));
+const releasePR = load('.github/workflows/release-pr.yml');
 const validation = load('.github/actions/release-validate/action.yml');
 const preparation = load('.github/actions/release-prepare/action.yml');
 const action = (job, name) => job.steps.find(step =>
@@ -20,10 +21,11 @@ const expanded = job => (job.steps || []).flatMap(step => step.uses?.startsWith(
 
 test('release entry points expose only their applicable inputs and steps', () => {
   const [release, dryRun] = workflows;
-  assert.deepEqual(Object.keys(release.on), ['workflow_dispatch']);
+  assert.deepEqual(release.on.push, {branches: ['master'], paths: ['pom.xml']});
+  assert.deepEqual(Object.keys(release.on), ['push', 'workflow_dispatch']);
   assert.deepEqual(Object.keys(dryRun.on), ['workflow_dispatch']);
-  assert.deepEqual(Object.keys(release.on.workflow_dispatch.inputs),
-    ['skip-tests', 'target-tag', 'release-version']);
+  assert.deepEqual(Object.keys(release.on.workflow_dispatch.inputs), ['pr']);
+  assert.equal(release.on.workflow_dispatch.inputs.pr.required, true);
   assert.deepEqual(Object.keys(dryRun.on.workflow_dispatch.inputs),
     ['target-tag', 'release-version']);
 
@@ -42,10 +44,14 @@ test('release entry points expose only their applicable inputs and steps', () =>
   }
 });
 
-test('dry-run project tests are mandatory in unsigned validation', () => {
-  const [release, dryRun] = workflows;
-  assert.equal(action(release.jobs.validate, 'release-validate').with['skip-tests'],
-    '${{ inputs.skip-tests }}');
+test('project tests are mandatory in unsigned validation', () => {
+  const [, dryRun] = workflows;
+  const checks = releasePR.jobs.checks.steps.find(step =>
+    step.name === 'Test and build without release credentials');
+  assert.match(checks.run, /-Prelease -Dgpg.skip=true verify$/);
+  assert.ok(!checks.if);
+  assert.ok(!checks.env);
+  assert.ok(!JSON.stringify(releasePR).includes('skipTests'));
   assert.ok(!Object.hasOwn(action(dryRun.jobs.validate, 'release-validate').with,
     'skip-tests'));
   assert.equal(validation.inputs['skip-tests'].default, 'false');
@@ -56,44 +62,79 @@ test('dry-run project tests are mandatory in unsigned validation', () => {
   assert.ok(!build.if);
 });
 
-test('both entry points share validation and preparation across the approval boundary', () => {
-  for (const workflow of workflows) {
-    const {validate, release} = workflow.jobs;
-    assert.equal(validate.permissions.contents, 'read');
-    assert.ok(!validate.environment);
-    assert.ok(!JSON.stringify(validate).includes('secrets.'));
-    assert.equal(validate.outputs['target-sha'], '${{ steps.target.outputs.target-sha }}');
-    const validateCall = action(validate, 'release-validate');
-    assert.equal(validateCall.id, 'target');
-    assert.equal(validateCall.with['target-tag'], '${{ inputs.target-tag }}');
-    assert.equal(validateCall.with['release-version'], '${{ inputs.release-version }}');
-    assert.equal(release.needs, 'validate');
+const maven = job => job.steps.filter(step =>
+  step.uses?.startsWith('actions/upload-artifact@') && step.with.path.includes('release-logs'));
+
+test('both entry points share preparation across the approval boundary', () => {
+  const [published, dryRun] = workflows;
+  for (const [workflow, gate] of [[published, 'handoff'], [dryRun, 'validate']]) {
+    const {[gate]: before, release} = workflow.jobs;
+    assert.equal(before.permissions.contents, 'read');
+    assert.ok(!Object.values(before.permissions).includes('write'));
+    assert.ok(!before.environment);
+    assert.ok(!JSON.stringify(before).includes('secrets.'));
+    assert.equal(release.needs, gate);
     assert.equal(release.environment, 'release');
     assert.deepEqual(release.concurrency,
       {group: 'connector-release', 'cancel-in-progress': false});
     const prepare = action(release, 'release-prepare');
-    assert.equal(prepare.with['target-sha'], '${{ needs.validate.outputs.target-sha }}');
-    assert.equal(prepare.with['target-tag'], '${{ inputs.target-tag }}');
-    assert.equal(prepare.with['release-version'], '${{ inputs.release-version }}');
     assert.equal(prepare.with['signing-private-key'], '${{ secrets.GPG_PRIVATE_KEY }}');
     assert.equal(prepare.with['signing-passphrase'], '${{ secrets.GPG_PASSPHRASE }}');
     assert.equal(prepare.with['sonatype-token-username'], '${{ secrets.SONATYPE_TOKEN_USERNAME }}');
     assert.equal(prepare.with['sonatype-token-password'], '${{ secrets.SONATYPE_TOKEN_PASSWORD }}');
-    assert.equal(validate.steps[0].with.ref, '${{ github.sha }}');
-    assert.equal(release.steps[0].with.ref, '${{ github.sha }}');
-    for (const job of [validate, release]) {
-      const uploads = job.steps.filter(step => step.uses?.startsWith('actions/upload-artifact@'));
-      assert.equal(uploads.length, 2);
-      assert.deepEqual(uploads.map(step => step.with.path),
+    for (const job of [before, release]) {
+      assert.equal(job.steps[0].with.ref, '${{ github.sha }}');
+      assert.equal(job.steps[0].with['persist-credentials'], false);
+    }
+    for (const job of gate === 'validate' ? [before, release] : [release]) {
+      assert.deepEqual(maven(job).map(step => step.with.path),
         ['${{ runner.temp }}/release-logs/stdout.log', '${{ runner.temp }}/release-logs/stderr.log']);
-      assert.ok(uploads.every(step => step.if === 'always()'));
+      assert.ok(maven(job).every(step => step.if === 'always()'));
     }
   }
-  for (const job of Object.values(workflows[1].jobs)) {
-    assert.deepEqual(job.permissions, {contents: 'read'});
-    if (job.steps) assert.equal(job.steps[0].with['persist-credentials'], false);
-  }
+  const {validate, release} = dryRun.jobs;
+  assert.equal(validate.outputs['target-sha'], '${{ steps.target.outputs.target-sha }}');
+  const validateCall = action(validate, 'release-validate');
+  assert.equal(validateCall.id, 'target');
+  assert.equal(validateCall.with['target-tag'], '${{ inputs.target-tag }}');
+  assert.equal(validateCall.with['release-version'], '${{ inputs.release-version }}');
+  const prepare = action(release, 'release-prepare');
+  assert.equal(prepare.with['target-sha'], '${{ needs.validate.outputs.target-sha }}');
+  assert.equal(prepare.with['target-tag'], '${{ inputs.target-tag }}');
+  assert.equal(prepare.with['release-version'], '${{ inputs.release-version }}');
+  for (const job of Object.values(dryRun.jobs)) assert.deepEqual(job.permissions, {contents: 'read'});
   assert.equal(validation.outputs['target-sha'].value, '${{ steps.target.outputs.sha }}');
+});
+
+test('publication uses only the merged and validated release pull request', () => {
+  const {handoff, release} = workflows[0].jobs;
+  assert.deepEqual(handoff.permissions, {actions: 'read', contents: 'read', 'pull-requests': 'read'});
+  assert.equal(handoff.outputs.release, '${{ steps.landing.outputs.release }}');
+  assert.equal(release.if, "needs.handoff.outputs.release == 'true'");
+  const prepare = action(release, 'release-prepare');
+  assert.equal(prepare.with['target-tag'], 'release-pr');
+  assert.equal(prepare.with['target-sha'], '${{ steps.landed.outputs.base }}');
+  assert.equal(prepare.with['release-version'], '${{ steps.landed.outputs.version }}');
+  const pushes = expanded(release).filter(step => step.run?.includes('git push'));
+  assert.equal(pushes.length, 1);
+  assert.match(pushes[0].run, /^gh auth setup-git\ngit push origin "refs\/tags\/v\$VERSION"\n$/);
+});
+
+test('release pull requests are checked on their exact head without credentials', () => {
+  assert.deepEqual(Object.keys(releasePR.on), ['pull_request']);
+  assert.deepEqual(releasePR.permissions, {contents: 'read', issues: 'read'});
+  const {candidate, checks, validation: gate} = releasePR.jobs;
+  assert.equal(candidate.steps[0].with.ref, '${{ github.event.pull_request.base.sha }}');
+  assert.equal(checks.steps[0].with.ref, '${{ needs.candidate.outputs.target }}');
+  assert.deepEqual(gate.needs, Object.keys(releasePR.jobs).filter(name => name !== 'validation'));
+  for (const result of Object.values(gate.steps[0].env)) {
+    assert.match(result, /^\$\{\{ needs\.[a-z-]+\.result \}\}$/);
+  }
+  assert.equal(Object.keys(gate.steps[0].env).length, gate.needs.length);
+  for (const job of Object.values(releasePR.jobs)) {
+    assert.ok(!job.environment);
+    assert.ok(!JSON.stringify(job).includes('secrets'));
+  }
 });
 
 test('shared actions use pinned dependencies and valid bash without shell input interpolation', () => {
@@ -122,16 +163,17 @@ test('shared actions use pinned dependencies and valid bash without shell input 
   assert.equal(prepare.env.MAVEN_GPG_PASSPHRASE, '${{ inputs.signing-passphrase }}');
 });
 
-test('both release entry points require shared tooling checks before approval', () => {
-  for (const workflow of workflows) {
+test('release pull requests and dry runs require shared tooling checks', () => {
+  const [, dryRun] = workflows;
+  for (const workflow of [releasePR, dryRun]) {
     const tooling = workflow.jobs['release-tooling'];
     assert.equal(tooling.uses, './.github/workflows/release-credential-safety.yml');
     assert.deepEqual(tooling.permissions, {contents: 'read'});
-    assert.ok(!tooling.if, 'skip-tests must not bypass release tooling checks');
+    assert.ok(!tooling.if, 'release tooling checks must not be bypassed');
     assert.ok(!tooling.secrets, 'tooling checks must not inherit release secrets');
-    assert.equal(workflow.jobs.validate.needs, 'release-tooling');
-    assert.equal(workflow.jobs.release.needs, 'validate');
   }
+  assert.equal(releasePR.jobs['release-tooling'].with.ref, '${{ needs.candidate.outputs.target }}');
+  assert.equal(dryRun.jobs.validate.needs, 'release-tooling');
   assert.ok(!JSON.stringify(validation).includes('python3 -m unittest'),
     'the validation runner must not repeat the parallel helper suite');
 });
@@ -159,6 +201,7 @@ test('parallel tooling groups cover every Python test module exactly once', () =
     assert.ok(!job.environment);
     assert.ok(!JSON.stringify(job).includes('secrets.'));
     assert.equal(job.steps[0].with['persist-credentials'], false);
+    assert.equal(job.steps[0].with.ref, '${{ inputs.ref }}');
   }
 });
 
@@ -174,7 +217,8 @@ test('automatic tooling checks include their inputs and skip ordinary connector 
       'scripts/release/guard.py', 'scripts/release/signing.py',
       'scripts/release/publisher.asc', 'scripts/release/test_capture.py',
       '.github/actions/release-validate/action.yml', '.github/actions/release-prepare/action.yml',
-      '.github/workflows/release.yml', '.github/workflows/release-dry-run.yml',
+      '.github/workflows/release.yml', '.github/workflows/release-pr.yml',
+      '.github/workflows/release-dry-run.yml',
       '.github/workflows/release-credential-safety.yml',
       '.github/workflows/label-release-notes.yml', '.github/workflows/call_jira_sync.yml',
       '.github/scripts/release-notes-guard.cjs', '.github/scripts/release-workflows.test.cjs',

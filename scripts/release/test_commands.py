@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import guard
+import release_pr
 from workflow_helpers import workflow_source
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -196,6 +197,7 @@ class ReleaseCommandTests(unittest.TestCase):
                         runtime_files = {
                             "guard.py", "signing.py", "assets.py", "publisher.asc",
                             "check-blockers.sh", "setup-maven.sh", "Makefile",
+                            "release_pr.py", "release_project.py",
                         }
                         self.assertEqual(
                             {path.name for path in (runner / "release-safety").iterdir()},
@@ -209,9 +211,9 @@ class ReleaseCommandTests(unittest.TestCase):
 
     def test_blocker_checks_use_launch_tools_and_fail_closed(self):
         """All release gates use launch tooling and reject blockers or query errors."""
-        workflow = workflow_source()
+        workflow = workflow_source("release-pr") + workflow_source()
         commands = [script for script in workflow_commands(workflow) if "check-blockers.sh" in script]
-        self.assertEqual(len(commands), 4)
+        self.assertEqual(len(commands), 3)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             preserved = root / "release-safety"
@@ -368,7 +370,7 @@ class ReleaseCommandTests(unittest.TestCase):
             self.assertEqual((root / "env").read_text(), "RELEASE_TAG=v1.2.3\nRELEASE_VERSION=1.2.3\n")
 
     def test_invalid_validation_target_has_an_error_annotation(self):
-        workflow = workflow_source()
+        workflow = workflow_source("release-dry-run")
         command = next(script for script in workflow_commands(workflow)
                        if "Unsupported target tag" in script)
         result = subprocess.run(["bash", "-eo", "pipefail", "-c", command], cwd=ROOT,
@@ -424,7 +426,7 @@ class ReleaseCommandTests(unittest.TestCase):
                         self.assertFalse((root / "trace.jsonl").exists())
 
     def test_invalid_target_rejected_before_source_selection(self):
-        workflow = workflow_source()
+        workflow = workflow_source("release-dry-run")
         commands = list(workflow_commands(workflow))
         validate = next(script for script in commands if "Unsupported target tag" in script)
         resolve = next(script for script in commands if "sed 's/^/sha=/'" in script)
@@ -493,15 +495,15 @@ class ReleaseCommandTests(unittest.TestCase):
         self.assertLess(workflow.index("Checkout release target"), workflow.index("Check release credential safety"))
         self.assertLess(workflow.index("Check release credential safety"), workflow.index("RELEASE_GPG_PRIVATE_KEY:"))
         self.assertNotIn("gpg-private-key:", workflow)
-        self.assertLess(workflow.index("Push changes to SCM"), workflow.index("Upload sanitized stdout"))
-        self.assertIn('git checkout --detach "refs/tags/$RELEASE_TARGET_TAG~1" --', workflow)
-        self.assertIn("default: master", workflow)
-        self.assertEqual(workflow.count("if: always()"), 4)
+        self.assertLess(workflow.index("Push signed release tag"), workflow.index("Upload sanitized stdout"))
+        self.assertIn('git checkout --detach "refs/tags/$RELEASE_TARGET_TAG~1" --',
+                      workflow_source("release-dry-run"))
+        self.assertEqual(workflow.count("if: always()"), 2)
         self.assertRegex(workflow, r"(?m)^    environment: release$")
 
     def test_asset_signing_failure_leaves_prepared_objects_on_remote(self):
         workflow = workflow_source()
-        names = ("Perform release", "Push changes to SCM", "Sign and verify GitHub assets")
+        names = ("Perform release", "Push signed release tag", "Sign and verify GitHub assets")
         steps = [step for step in re.split(r"^      - name: ", workflow, flags=re.M)[1:]
                  if step.splitlines()[0] in names]
         with tempfile.TemporaryDirectory() as directory:
@@ -515,6 +517,10 @@ class ReleaseCommandTests(unittest.TestCase):
                 "import sys\nraise SystemExit(7 if sys.argv[1] == 'sign' else 0)\n")
             shutil.copy2(ROOT / "pom.xml", root / "pom.xml")
             shutil.copytree(ROOT / ".github", root / ".github")
+            gh = root / "gh"
+            gh.write_text("#!/bin/sh\n[ \"$*\" = 'auth setup-git' ]\n")
+            gh.chmod(0o700)
+            env["VERSION"] = "1.0.0"
             env.update(RUNNER_TEMP=str(root), GIT_CONFIG_NOSYSTEM="1",
                        GIT_CONFIG_GLOBAL=os.devnull)
             remote = root / "remote.git"
@@ -535,37 +541,45 @@ class ReleaseCommandTests(unittest.TestCase):
                 if result.returncode:
                     break
             self.assertEqual(results, [0, 0, 7], result.stderr)
-            for ref in ("refs/heads/master", "refs/tags/v1.0.0"):
-                local = subprocess.check_output(["git", "rev-parse", ref], cwd=root, env=env)
-                pushed = subprocess.check_output(["git", "--git-dir", str(remote), "rev-parse", ref], env=env)
-                self.assertEqual(pushed, local)
+            local = subprocess.check_output(["git", "rev-parse", "refs/tags/v1.0.0"], cwd=root, env=env)
+            pushed = subprocess.check_output(["git", "--git-dir", str(remote), "for-each-ref",
+                                              "--format=%(refname) %(objectname)"], env=env)
+            # Only the tag is published; the release never writes to the branch.
+            self.assertEqual(pushed, b"refs/tags/v1.0.0 " + local)
 
-    def test_validation_precedes_approval_on_a_separate_runner_without_release_secrets(self):
-        workflow = workflow_source()
-        validation, release = workflow.split("\n  release:\n", 1)
+    def test_merged_pr_is_verified_before_approval_without_release_secrets(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        handoff, release = workflow.split("\n  release:\n", 1)
         release_header = release.split("    steps:", 1)[0]
-        self.assertIn("\n  validate:\n", validation)
-        self.assertIn("    runs-on: ubuntu-latest\n", validation)
-        self.assertNotIn("environment:", validation)
-        self.assertNotIn("secrets.", validation)
-        self.assertIn("      contents: read\n", validation)
-        self.assertNotIn("contents: write", validation)
-        self.assertIn("    needs: validate\n", release_header)
-        self.assertIn("    runs-on: ubuntu-latest\n", release_header)
+        self.assertIn("release_pr.py handoff", handoff)
+        self.assertNotIn("environment:", handoff)
+        self.assertNotIn("secrets.", handoff)
+        self.assertNotIn(": write", handoff)
+        self.assertNotIn("pull_request_target", workflow)
+        self.assertIn("    needs: handoff\n    if: needs.handoff.outputs.release == 'true'\n", release_header)
         self.assertIn("    environment: release\n", release_header)
-        self.assertNotRegex(release_header, r"(?m)^    if:")
-        self.assertIn("RELEASE_TARGET_COMMIT: ${{ inputs.target-sha }}", release)
-        self.assertIn("target-sha: ${{ needs.validate.outputs.target-sha }}",
-                      (ROOT / ".github/workflows/release.yml").read_text())
+        self.assertLess(release.index("release_pr.py publish-input"), release.index("secrets.GPG_PRIVATE_KEY"))
+        self.assertLess(release.index("verify-tags"), release.index("- name: Perform release"))
+        self.assertIn("target-sha: ${{ steps.landed.outputs.base }}", release)
         self.assertNotIn("cache: maven", release)
-        self.assertEqual(release.count("RELEASE_SKIP_TESTS: 'true'"), 2)
-        self.assertIn("    needs: release-tooling\n", validation)
-        self.assertIn("uses: ./.github/workflows/release-credential-safety.yml", validation)
+        self.assertNotIn("refs/heads/master", release)
+        self.assertEqual(workflow_source().count("RELEASE_SKIP_TESTS: 'true'"), 2)
+
+    def test_release_pr_validation_has_no_credentials(self):
+        workflow = (ROOT / ".github/workflows/release-pr.yml").read_text()
+        self.assertNotIn("secrets.", workflow)
+        self.assertNotIn(": write", workflow)
+        self.assertNotIn("environment:", workflow)
+        self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", workflow)
+        self.assertIn("    name: " + release_pr.GATE + "\n", workflow)
+        self.assertIn("    needs: [candidate, release-tooling, checks]\n", workflow)
+        self.assertEqual(release_pr.WORKFLOW, ".github/workflows/release-pr.yml")
 
     def test_validation_builds_unsigned_release_artifacts_without_deployment(self):
-        workflow = workflow_source()
-        command = next(script for script in workflow_commands(workflow)
+        workflow = workflow_source("release-dry-run")
+        commands = [next(script for script in workflow_commands(workflow)
                        if "-Dgpg.skip=true verify" in script)
+                    for workflow in (workflow, workflow_source("release-pr"))]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             maven = root / "mvn"
@@ -587,7 +601,7 @@ class ReleaseCommandTests(unittest.TestCase):
             env.update(PATH=str(root) + os.pathsep + os.environ["PATH"],
                        RELEASE_GUARD=str(ROOT / "scripts/release/guard.py"),
                        RELEASE_LOG_DIR=str(root / "logs"), TRACE=str(root / "trace"))
-            for skip in ("false", "true"):
+            for command, skip in ((commands[0], "false"), (commands[0], "true"), (commands[1], "false")):
                 with self.subTest(skip=skip):
                     result = subprocess.run(
                         ["bash", "-eo", "pipefail", "-c", command], cwd=ROOT,
@@ -622,7 +636,7 @@ class ReleaseCommandTests(unittest.TestCase):
         ).strip()
 
     def checkout_validated_target(self, root, source, tag, expected):
-        workflow = workflow_source()
+        workflow = workflow_source("release-dry-run")
         resolve = next(script for script in workflow_commands(workflow)
                        if "sed 's/^/sha=/'" in script)
         checkout = next(script for script in workflow_commands(workflow)
@@ -658,44 +672,6 @@ class ReleaseCommandTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("master advanced after validation", result.stdout)
 
-    def test_master_recheck_uses_original_baseline_and_blocks_late_advance_before_publication(self):
-        workflow = workflow_source()
-        recheck = next(script for script in workflow_commands(workflow)
-                       if "master advanced after release preparation" in script)
-        for advance in (False, True):
-            with self.subTest(advance=advance), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                source, commits = self.target_fixture(root)
-                remote = root / "remote.git"
-                self.git(root, "clone", "--quiet", "--bare", str(source), str(remote))
-                baseline = commits[-1]
-                checkout, publisher = self.checkout_validated_target(root, remote, "master", baseline)
-                env = {**os.environ, "RELEASE_TARGET_TAG": "master",
-                       "RELEASE_TARGET_COMMIT": baseline, "RELEASE_BASE_COMMIT": baseline,
-                       "PUBLICATION_SENTINEL": str(root / "published")}
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c", checkout], cwd=publisher, env=env,
-                    capture_output=True, text=True, timeout=10,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                # The recheck step has only the original baseline, not the checkout target.
-                env.pop("RELEASE_TARGET_COMMIT")
-                self.git(publisher, "commit", "--quiet", "--allow-empty", "-m", "prepared release")
-                self.assertNotEqual(self.git(publisher, "rev-parse", "HEAD"), baseline)
-                if advance:
-                    self.git(source, "commit", "--quiet", "--allow-empty", "-m", "master advanced")
-                    self.git(source, "push", "--quiet", str(remote), "master")
-                # The sentinel stands in for publication after the workflow's final guard.
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c",
-                     recheck + '\nprintf published > "$PUBLICATION_SENTINEL"'],
-                    cwd=publisher, env=env, capture_output=True, text=True, timeout=10,
-                )
-                self.assertEqual(result.returncode == 0, not advance, result.stderr)
-                self.assertEqual((root / "published").exists(), not advance)
-                if advance:
-                    self.assertIn("master advanced after release preparation", result.stdout)
-
     def test_publishing_historical_target_does_not_resolve_a_moved_tag_again(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -712,37 +688,24 @@ class ReleaseCommandTests(unittest.TestCase):
             self.assertEqual(self.git(publisher, "tag", "--list"), "")
             self.assertEqual((publisher / "version").read_text(), "initial")
 
-    def test_publishing_master_pushes_from_a_sha_checkout_without_an_upstream(self):
-        workflow = workflow_source()
-        push = next(script for script in workflow_commands(workflow)
-                    if "git push origin --follow-tags" in script)
+    def test_release_pr_publishes_its_parent_after_master_advances(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, commits = self.target_fixture(root)
-            remote = root / "remote.git"
-            self.git(root, "clone", "--quiet", "--bare", str(source), str(remote))
             checkout, publisher = self.checkout_validated_target(root, source, "master", commits[-1])
-            self.git(publisher, "remote", "set-url", "origin", str(remote))
-            # A full-SHA checkout starts detached and creates no tracking branch.
-            self.git(publisher, "checkout", "--detach")
-            self.git(publisher, "branch", "-D", "master")
-            result = subprocess.run(
-                ["bash", "-eo", "pipefail", "-c", checkout], cwd=publisher,
-                env={**os.environ, "RELEASE_TARGET_TAG": "master",
-                     "RELEASE_TARGET_COMMIT": commits[-1]},
-                capture_output=True, text=True, timeout=10,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.git(publisher, "commit", "--quiet", "--allow-empty", "-m", "prepared release")
-            self.git(publisher, "tag", "-a", "release-fixture", "-m", "prepared release")
-            prepared = self.git(publisher, "rev-parse", "HEAD")
-            result = subprocess.run(
-                ["bash", "-eo", "pipefail", "-c", push], cwd=publisher,
-                capture_output=True, text=True, timeout=10,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(self.git(remote, "rev-parse", "refs/heads/master"), prepared)
-            self.assertEqual(self.git(remote, "rev-parse", "refs/tags/release-fixture^{}"), prepared)
+            self.git(source, "commit", "--quiet", "--allow-empty", "-m", "master advanced")
+            self.git(source, "checkout", "--quiet", "--orphan", "unrelated")
+            self.git(source, "commit", "--quiet", "--allow-empty", "-m", "unrelated")
+            for commit, accepted in ((commits[-1], True), (self.git(source, "rev-parse", "HEAD"), False)):
+                with self.subTest(accepted=accepted):
+                    result = subprocess.run(
+                        ["bash", "-eo", "pipefail", "-c", checkout], cwd=publisher,
+                        env={**os.environ, "RELEASE_TARGET_TAG": "release-pr",
+                             "RELEASE_TARGET_COMMIT": commit},
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    self.assertEqual(self.git(publisher, "rev-parse", "HEAD"), commits[-1])
 
 
 if __name__ == "__main__":

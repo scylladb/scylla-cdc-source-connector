@@ -1,98 +1,60 @@
 name: Release
 
+# Publishes a merged release/VERSION pull request. See scripts/release/SIGNING.md.
 on:
+  push:
+    branches: [master]
+    paths: [pom.xml]
   workflow_dispatch:
     inputs:
-      skip-tests:
-        type: boolean
-        description: 'skip-tests: skip project tests during validation; release helper tests always run'
-        default: false
-
-      target-tag:
+      pr:
+        description: 'Merged release PR number, to recover a release that did not start publishing'
+        required: true
         type: string
-        description: 'target-tag: re-release a compatible semver tag; unsafe historical targets are rejected'
-        default: master
 
-      release-version:
-        required: false
-        type: string
-        description: 'release-version: override next version'
+permissions:
+  contents: read
 
 jobs:
-  release-tooling:
-    name: Release tooling checks
-    permissions:
-      contents: read
-    uses: ./.github/workflows/release-credential-safety.yml
-
-  validate:
-    name: Pre-release checks
-    needs: release-tooling
+  handoff:
+    name: Verify merged release PR
+    if: github.repository == 'scylladb/scylla-cdc-source-connector' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
-      issues: read
+      pull-requests: read
     outputs:
-      target-sha: ${{ steps.target.outputs.target-sha }}
+      release: ${{ steps.landing.outputs.release }}
     steps:
-      - name: Checkout validation source
+      - name: Checkout release tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check for open release blockers
+      - name: Verify the merged PR and its successful validation
+        id: landing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/release/check-blockers.sh
+          RELEASE_PR: ${{ inputs.pr }}
+        run: python3 scripts/release/release_pr.py handoff "$RUNNER_TEMP/landed"
 
-      - name: Validate release target
-        id: target
-        uses: ./.github/actions/release-validate
-        with:
-          target-tag: ${{ inputs.target-tag }}
-          release-version: ${{ inputs.release-version }}
-          skip-tests: ${{ inputs.skip-tests }}
-
-      - name: Recheck for open release blockers before approval
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash "$RUNNER_TEMP/release-safety/check-blockers.sh"
-
-      - name: Summarize pre-release checks
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## Pre-release checks passed
-
-          Release inputs, tooling, target policy, and the unsigned release build passed.
-          Project tests ran unless skip-tests was selected.
-
-          The Release job now requires approval for the protected release environment.
-          Signing and publishing credentials are only used after approval.
-          EOF
-
-      - name: Upload sanitized validation-stdout
-        if: always()
+      - name: Retain the verified release identity
+        if: steps.landing.outputs.release == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: validation-maven-stdout
-          path: ${{ runner.temp }}/release-logs/stdout.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload sanitized validation-stderr
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: validation-maven-stderr
-          path: ${{ runner.temp }}/release-logs/stderr.log
-          if-no-files-found: ignore
-          retention-days: 7
+          name: release-landed
+          path: ${{ runner.temp }}/landed/
+          if-no-files-found: error
+          retention-days: 90
 
   release:
     name: Release
-    needs: validate
+    needs: handoff
+    if: needs.handoff.outputs.release == 'true'
     runs-on: ubuntu-latest
     environment: release
     # Let pre-release checks run independently; serialize only credentialed work.
@@ -101,14 +63,30 @@ jobs:
       group: connector-release
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
       issues: write
+      pull-requests: read
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the verified release identity
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-landed
+          path: ${{ runner.temp }}/landed
+
+      - name: Reverify the merged PR and its validation
+        id: landed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ inputs.pr }}
+        run: python3 scripts/release/release_pr.py publish-input "$RUNNER_TEMP/landed"
 
       - name: Check for open release blockers
         env:
@@ -118,9 +96,9 @@ jobs:
       - name: Prepare signed release
         uses: ./.github/actions/release-prepare
         with:
-          target-tag: ${{ inputs.target-tag }}
-          target-sha: ${{ needs.validate.outputs.target-sha }}
-          release-version: ${{ inputs.release-version }}
+          target-tag: release-pr
+          target-sha: ${{ steps.landed.outputs.base }}
+          release-version: ${{ steps.landed.outputs.version }}
           signing-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           signing-passphrase: ${{ secrets.GPG_PASSPHRASE }}
           sonatype-token-username: ${{ secrets.SONATYPE_TOKEN_USERNAME }}
@@ -131,15 +109,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUNNER_TEMP/release-safety/check-blockers.sh"
 
-      - name: Recheck master before publication
-        if: inputs.target-tag == 'master'
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin master
-          if [[ "$(git rev-parse FETCH_HEAD)" != "$RELEASE_BASE_COMMIT" ]]; then
-            echo "::error::master advanced after release preparation; start a new release workflow."
-            exit 1
-          fi
+      - name: Require the prepared tag to match the merged PR
+        env:
+          VERSION: ${{ steps.landed.outputs.version }}
+          BASE: ${{ steps.landed.outputs.base }}
+          TREE: ${{ steps.landed.outputs.tree }}
+        run: python3 "$RUNNER_TEMP/release-safety/release_pr.py" verify-tags "$VERSION" "$BASE" "$TREE"
 
       - name: Perform release
         env:
@@ -150,11 +125,14 @@ jobs:
           RELEASE_SKIP_TESTS: 'true'
         run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release
 
-      - name: Push changes to SCM
-        if: inputs.target-tag == 'master'
+      # The signed release commit is published through its tag; master is not pushed.
+      - name: Push signed release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.landed.outputs.version }}
         run: |
-          git status && git log -3
-          git push origin --follow-tags -v HEAD:refs/heads/master
+          gh auth setup-git
+          git push origin "refs/tags/v$VERSION"
 
       - name: Sign and verify GitHub assets
         env:
@@ -163,7 +141,6 @@ jobs:
         run: python3 "$RUNNER_TEMP/release-safety/assets.py" sign
 
       - name: Create GitHub Release
-        if: inputs.target-tag == 'master'
         env:
           GH_TOKEN: ${{ github.token }}
         run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" github-release
@@ -172,13 +149,12 @@ jobs:
       # notification separately; a fresh release dispatch would cut a new version.
       - name: Extract release version
         id: extract-version
-        if: inputs.target-tag == 'master'
         continue-on-error: true
         run: python3 "$RUNNER_TEMP/release-safety/assets.py" identity >> "$GITHUB_ENV"
 
       - name: Notify Confluent Hub
         id: notify-confluent
-        if: inputs.target-tag == 'master' && steps.extract-version.outcome == 'success'
+        if: steps.extract-version.outcome == 'success'
         continue-on-error: true
         uses: dawidd6/action-send-mail@27bf7a883db6de205849f760badd38a1a3ce0dd0 # v24
         with:
@@ -201,7 +177,7 @@ jobs:
             Drivers Team at ScyllaDB
 
       - name: Open fallback issue if Confluent was not notified
-        if: inputs.target-tag == 'master' && (steps.extract-version.outcome == 'failure' || steps.notify-confluent.outcome == 'failure')
+        if: steps.extract-version.outcome == 'failure' || steps.notify-confluent.outcome == 'failure'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
