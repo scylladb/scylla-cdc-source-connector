@@ -1,5 +1,5 @@
 # Runs the integration tests against one Kafka provider version and one ScyllaDB version.
-# Called by pr-verify.yml (version matrix) and integration-test-manually.yml (single run).
+# Called by pr-verify.yml (version matrix).
 # Versions may be aliases; see resolve-kafka-version and resolve-scylla-version in the Makefile.
 name: Integration tests (reusable)
 
